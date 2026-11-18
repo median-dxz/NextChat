@@ -18,10 +18,12 @@ export function EditMessageModal(props: { onClose: () => void }) {
 
   if (!session || !draft) return null;
 
-  const messages = draft.conversation.projectActive().filter((node) => !node.streaming);
+  const messages = draft.conversation.projectActive();
 
   const onDragEnd: OnDragEndResponder = (result) => {
     if (!result.destination || result.source.index === result.destination.index) return;
+
+    if (messages[result.destination.index].streaming) return;
 
     dispatch({
       type: "swap-nodes",
@@ -73,9 +75,6 @@ export function EditMessageModal(props: { onClose: () => void }) {
             </div>
           </ListItem>
         </List>
-        {draft.conversation.state.messages.some((node) => node.streaming) && (
-          <p>{Locale.Chat.EditMessage.StreamingExcluded}</p>
-        )}
         <div className={styles["graph-editor"]}>
           <DragDropContext onDragEnd={onDragEnd}>
             <Droppable droppableId="conversation-graph-editor">

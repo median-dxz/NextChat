@@ -186,6 +186,32 @@ describe("session editor lifecycle", () => {
     lease.release();
   });
 
+  test("a generating reply keeps its place between editable messages", () => {
+    const session = {
+      ...useChatStore.getState().currentSession(),
+      ...linearConversation([
+        { role: "user", content: "before" },
+        { role: "assistant", streaming: true, content: "partial" },
+        { role: "user", content: "after" },
+      ]),
+    };
+    useChatStore.setState({ sessions: [session] });
+    const view = render(<EditorHost onClose={vi.fn()} />);
+    const indicator = view.getByRole("img", { name: Locale.Chat.Typing });
+    expect(
+      view.getByDisplayValue("before").compareDocumentPosition(indicator) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      indicator.compareDocumentPosition(view.getByDisplayValue("after")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(view.queryByDisplayValue("partial")).not.toBeInTheDocument();
+    expect(
+      view.queryByRole("button", { name: Locale.Chat.Graph.Drag + " 2" }),
+    ).not.toBeInTheDocument();
+  });
+
   test("Confirm preserves the completed reply and publishes local edits atomically", async () => {
     const provider = vi.spyOn(ChatGPTApi.prototype, "chat").mockResolvedValue(undefined);
     const saved = structuredClone(useChatStore.getState().currentSession());
@@ -198,7 +224,7 @@ describe("session editor lifecycle", () => {
     const closed = vi.fn();
     const view = render(<EditorHost onClose={closed} />);
     expect(view.queryByDisplayValue("partial answer")).not.toBeInTheDocument();
-    expect(view.getByText(Locale.Chat.EditMessage.StreamingExcluded)).toBeInTheDocument();
+    expect(view.getByRole("img", { name: Locale.Chat.Typing })).toBeInTheDocument();
 
     fireEvent.click(view.getByRole("button", { name: `${Locale.Chat.Actions.Delete} 3` }));
     expect(view.getByText(Locale.Chat.EditMessage.ExcludedNodeAffected)).toBeInTheDocument();
@@ -219,6 +245,7 @@ describe("session editor lifecycle", () => {
       streaming: false,
     });
     expect(view.queryByDisplayValue("finished answer")).not.toBeInTheDocument();
+    expect(view.getByRole("img", { name: Locale.Chat.Typing })).toBeInTheDocument();
     const published: Array<{ topic: string; content: Conversation.Content }> = [];
     const unsubscribe = useChatStore.subscribe((store) => {
       const session = store.currentSession();
@@ -249,7 +276,7 @@ describe("session editor lifecycle", () => {
       const reopened = render(<EditorHost onClose={vi.fn()} />);
       expect(reopened.getByDisplayValue("finished answer")).toBeEnabled();
       expect(
-        reopened.queryByText(Locale.Chat.EditMessage.StreamingExcluded),
+        reopened.queryByRole("img", { name: Locale.Chat.Typing }),
       ).not.toBeInTheDocument();
     } finally {
       unsubscribe();
