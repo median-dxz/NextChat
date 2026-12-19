@@ -6,15 +6,16 @@ import { Conversation } from "../utils/conversation";
 import type { ChatSession, serializeChatState } from "./chat";
 
 type SerializedState = ReturnType<typeof serializeChatState>;
-type Snapshot = Omit<SerializedState, "sessions"> & { sessions: ChatSession[] };
+type Snapshot = Parameters<typeof serializeChatState>[0];
 type Value = StorageValue<Snapshot>;
-type Header = Omit<Snapshot, "sessions"> & { sessions: string[] };
-type Root = StorageValue<Header> & { revision: string };
-type SessionRow = Omit<SerializedState["sessions"][number], "messages"> & { messages: string[] };
+type Root = StorageValue<Omit<Snapshot, "sessions"> & { sessions: string[] }> & {
+  revision: string;
+};
+type SessionRow = ReturnType<typeof sessionRow>;
 type NodeRow = { sessionId: string; node: Conversation.SerializedNode };
 
 const withChatStore = createStore("keyval-store", "keyval");
-const rows = (name: string) => IDBKeyRange.bound([name], [name, []]);
+const rows = (...path: string[]) => IDBKeyRange.bound(path, [...path, []]);
 
 export function serializeChatNode(node: Conversation.Node) {
   return Conversation.serializeNode({
@@ -24,7 +25,7 @@ export function serializeChatNode(node: Conversation.Node) {
   });
 }
 
-function sessionRow({ messages, pinnedInputs, ...session }: ChatSession): SessionRow {
+function sessionRow({ messages, pinnedInputs, ...session }: ChatSession) {
   return {
     ...session,
     messages: messages.map((node) => node.id),
@@ -45,51 +46,55 @@ function writeChanges(store: IDBObjectStore, name: string, next: Snapshot, previ
     const oldNodes = new Map(old?.messages.map((node) => [node.id, node]));
     for (const node of session.messages) {
       if (oldNodes.get(node.id) !== node) {
-        store.put({ sessionId: session.id, node: serializeChatNode(node) }, [
-          name,
-          session.id,
-          node.id,
-        ]);
+        const row: NodeRow = { sessionId: session.id, node: serializeChatNode(node) };
+        store.put(row, [name, session.id, node.id]);
       }
       oldNodes.delete(node.id);
     }
     for (const id of oldNodes.keys()) store.delete([name, session.id, id]);
   }
-  for (const id of oldSessions.keys()) {
-    store.delete(IDBKeyRange.bound([name, id], [name, id, []]));
-  }
+  for (const id of oldSessions.keys()) store.delete(rows(name, id));
 }
 
-function assemble(root: Root, records: (SessionRow | NodeRow)[]): StorageValue<SerializedState> {
+function assemble(root: Root, records: (SessionRow | NodeRow)[]) {
   const sessions = new Map<string, SessionRow>();
   const nodes = new Map<string, Map<string, Conversation.SerializedNode>>();
   for (const record of records) {
     if ("node" in record) {
-      const group = nodes.get(record.sessionId) ?? new Map();
-      group.set(record.node.id, record.node);
-      nodes.set(record.sessionId, group);
+      const { sessionId, node } = record;
+      if (!nodes.has(sessionId)) nodes.set(sessionId, new Map());
+      nodes.get(sessionId)!.set(node.id, node);
     } else {
       sessions.set(record.id, record);
     }
   }
-  return {
-    version: root.version,
-    state: {
-      ...root.state,
-      sessions: root.state.sessions.map((id) => {
-        const session = sessions.get(id);
-        if (!session) throw new Error("Missing persisted session");
-        return {
-          ...session,
-          messages: session.messages.map((key) => {
-            const node = nodes.get(id)?.get(key);
-            if (!node) throw new Error("Missing persisted message");
-            return node;
-          }),
-        };
-      }),
-    },
-  };
+
+  const ordered = root.state.sessions.map((id) => {
+    const session = sessions.get(id);
+    if (!session) throw new Error("Missing persisted session");
+    const messages = session.messages.map((key) => {
+      const node = nodes.get(id)?.get(key);
+      if (!node) throw new Error("Missing persisted message");
+      return node;
+    });
+    return { ...session, messages };
+  });
+  return { ...root.state, sessions: ordered };
+}
+
+async function readChat(name: string) {
+  try {
+    if (typeof indexedDB === "undefined") return null;
+    return await withChatStore("readonly", (store) =>
+      Promise.all([
+        promisifyRequest<Root | string | undefined>(store.get(name)),
+        promisifyRequest<(SessionRow | NodeRow)[]>(store.getAll(rows(name))),
+      ]),
+    );
+  } catch (error) {
+    console.warn("IndexedDB unavailable, using localStorage for chat", error);
+    return null;
+  }
 }
 
 export function createChatStorage(
@@ -98,104 +103,74 @@ export function createChatStorage(
   serialize: typeof serializeChatState,
   local: Pick<Storage, "getItem" | "setItem" | "removeItem">,
 ): PersistStorage<Snapshot, Promise<void>> {
-  let committed: Snapshot | undefined;
-  let revision: string | undefined;
+  let baseline: { revision: string; state: Snapshot } | undefined;
+  let backend: "indexedDB" | "localStorage" | undefined;
   let pending: Value | undefined;
   let active: Promise<void> | undefined;
-  let fallback = false;
-  let readable = false;
 
-  async function save(name: string, value: Value) {
-    const nextRevision = nanoid();
+  async function save(name: string, { state, version }: Value) {
+    const revision = nanoid();
     await withChatStore("readwrite", async (store) => {
       const current = await promisifyRequest<Root | string | undefined>(store.get(name));
-      // Another tab may have replaced the baseline. Never apply a delta to
-      // an unrelated snapshot. Preserve the existing last-writer-wins behavior.
+      // A different tab may have replaced our baseline. Only diff matching revisions.
       const previous =
-        typeof current === "object" && current.revision === revision ? committed : undefined;
+        typeof current === "object" && current.revision === baseline?.revision
+          ? baseline?.state
+          : undefined;
       try {
         if (!previous) store.delete(rows(name));
-        writeChanges(store, name, value.state, previous);
-        const { sessions, ...fields } = value.state;
-        store.put(
-          {
-            revision: nextRevision,
-            version: value.version,
-            state: { ...fields, sessions: sessions.map((session) => session.id) },
-          } satisfies Root,
-          name,
-        );
+        writeChanges(store, name, state, previous);
+        const sessions = state.sessions.map((session) => session.id);
+        const root: Root = { revision, version, state: { ...state, sessions } };
+        store.put(root, name);
       } catch (error) {
         store.transaction.abort();
         throw error;
       }
       await promisifyRequest(store.transaction);
     });
-    committed = value.state;
-    revision = nextRevision;
+    baseline = { revision, state };
   }
 
-  // Compare the newest snapshot with the last committed one, never with a
-  // skipped intermediate state. Only one transaction can be in flight.
+  // Coalesce only complete snapshots. Skipped writes never become the diff baseline.
   async function drain(name: string) {
-    try {
-      while (pending) {
-        const value = pending;
-        pending = undefined;
-        try {
-          await save(name, value);
-        } catch (error) {
-          console.error("Failed to persist chat", error);
-        }
+    while (pending) {
+      const next = pending;
+      pending = undefined;
+      try {
+        await save(name, next);
+      } catch (error) {
+        console.error("Failed to persist chat", error);
       }
-    } finally {
-      active = undefined;
     }
+    active = undefined;
   }
 
   return {
     async getItem(name) {
       if (active) await active;
-      readable = false;
-      committed = undefined;
-      revision = undefined;
-      let saved: StorageValue<SerializedState> | null = null;
-      let root: Root | string | undefined;
-      let records: (SessionRow | NodeRow)[] = [];
-      try {
-        fallback = typeof indexedDB === "undefined";
-        if (!fallback) {
-          [root, records] = await withChatStore("readonly", (store) =>
-            Promise.all([
-              promisifyRequest<Root | string | undefined>(store.get(name)),
-              promisifyRequest<(SessionRow | NodeRow)[]>(store.getAll(rows(name))),
-            ]),
-          );
-        }
-      } catch (error) {
-        console.warn("IndexedDB unavailable, using localStorage for chat", error);
-        fallback = true;
+      backend = undefined;
+      baseline = undefined;
+      const data = await readChat(name);
+      const [root, records] = data ?? [undefined, []];
+      const saved: StorageValue<SerializedState> | null =
+        typeof root === "object"
+          ? { version: root.version, state: assemble(root, records) }
+          : JSON.parse(root ?? local.getItem(name) ?? "null");
+      const target = data ? "indexedDB" : "localStorage";
+      if (!saved || (typeof saved.version === "number" && saved.version !== version)) {
+        // Zustand passes old snapshots directly to the migration hook.
+        backend = target;
+        return saved as Value | null;
       }
-      if (typeof root === "object") {
-        saved = assemble(root, records);
-        revision = root.revision;
-      } else {
-        const legacy = root ?? local.getItem(name);
-        if (legacy) saved = JSON.parse(legacy);
-      }
-      // Zustand passes older versions directly to the existing migrate hook.
-      if (saved && saved.version !== version && typeof saved.version === "number") {
-        readable = true;
-        return saved as Value;
-      }
-      const state = saved && { ...saved.state, sessions: saved.state.sessions.map(restore) };
-      if (state && revision) committed = state;
-      readable = true;
-      return state ? { state, version } : null;
+      const state = { ...saved.state, sessions: saved.state.sessions.map(restore) };
+      if (typeof root === "object") baseline = { revision: root.revision, state };
+      backend = target;
+      return { state, version };
     },
     setItem(name, value) {
-      if (!readable || !value.state._hasHydrated) return Promise.resolve();
-      if (fallback) {
+      if (!backend || !value.state._hasHydrated) return Promise.resolve();
+      if (backend === "localStorage") {
         try {
           local.setItem(name, JSON.stringify({ ...value, state: serialize(value.state) }));
         } catch (error) {
@@ -209,15 +184,14 @@ export function createChatStorage(
     async removeItem(name) {
       pending = undefined;
       if (active) await active;
-      committed = undefined;
-      revision = undefined;
+      baseline = undefined;
       local.removeItem(name);
-      if (!fallback)
-        await withChatStore("readwrite", (store) => {
-          store.delete(name);
-          store.delete(rows(name));
-          return promisifyRequest(store.transaction);
-        });
+      if (backend === "localStorage") return;
+      await withChatStore("readwrite", (store) => {
+        store.delete(name);
+        store.delete(rows(name));
+        return promisifyRequest(store.transaction);
+      });
     },
   };
 }
