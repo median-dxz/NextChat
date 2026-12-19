@@ -456,6 +456,7 @@ export function createChatOrchestrator(
           temperature: modelConfig.temperature,
           top_p: modelConfig.top_p,
           max_tokens: assembly.effectiveMaxOutputTokens,
+          reasoningEffort: modelConfig.reasoningEffort,
           presence_penalty: modelConfig.presence_penalty,
           frequency_penalty: modelConfig.frequency_penalty,
           stream: true,

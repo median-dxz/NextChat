@@ -10,6 +10,7 @@ import { fetch } from "@/app/utils/stream";
 
 import type { ChatOptions, LLMModel, SpeechOptions } from "../api";
 import { LLMApi } from "../llm-api";
+import { reasoningParams } from "../reasoning";
 // Azure and OpenAI use the same models, so they share the request payload.
 import { RequestPayload } from "./openai";
 
@@ -82,6 +83,7 @@ export class DeepSeekApi extends LLMApi {
     const modelConfig = options.config;
 
     const requestPayload: RequestPayload = {
+      ...reasoningParams(this.providerName, options),
       messages: filteredMessages,
       stream: options.config.stream,
       model: modelConfig.model,

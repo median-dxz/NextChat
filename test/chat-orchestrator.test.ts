@@ -117,7 +117,7 @@ describe("chat orchestrator", () => {
     vi.setSystemTime(new Date("2026-07-16T12:00:00Z"));
     const session = chatSession(undefined, {
       id: "reasoning",
-      modelConfig: { model: "target-model" as ModelType },
+      modelConfig: { model: "target-model" as ModelType, reasoningEffort: "high" },
       pluginIds: ["target-plugin"],
     });
     const { orchestrator, provider, repository, dispatch } = createHarness(session);
@@ -128,7 +128,7 @@ describe("chat orchestrator", () => {
       content: "question",
     });
     expect(provider.requests[0]).toMatchObject({
-      config: { model: "target-model" },
+      config: { model: "target-model", reasoningEffort: "high" },
       tools: { definitions: [{ function: { name: "target-tool" } }] },
     });
     expect(provider.requests[0]).not.toHaveProperty("pluginIds");
