@@ -1,6 +1,6 @@
 import { EventStreamContentType, fetchEventSource } from "@fortaine/fetch-event-source";
 
-import type { MultimodalContent } from "@/app/client/api";
+import type { ChatOptions, MultimodalContent } from "@/app/client/api";
 import { CACHE_URL_PREFIX, REQUEST_TIMEOUT_MS, UPLOAD_URL } from "@/app/constant";
 import Locale from "@/app/locales";
 import type { Conversation } from "@/app/utils/conversation";
@@ -196,7 +196,7 @@ export function stream(
       const fetchText = remainText.slice(0, fetchCount);
       responseText += fetchText;
       remainText = remainText.slice(fetchCount);
-      options.onUpdate?.(responseText, fetchText);
+      options.onUpdate?.({ content: responseText });
     }
 
     requestAnimationFrame(animateResponseText);
@@ -375,47 +375,38 @@ export function streamWithThink(
     content?: string | null;
   },
   processToolMessage: (requestPayload: any, toolCallMessage: any, toolCallResult: any[]) => void,
-  options: any,
+  options: Omit<ChatOptions, "messages" | "config" | "tools">,
 ) {
   let responseText = "";
-  let remainText = "";
   let reasoningText = "";
-  let reasoningRemainText = "";
   let finished = false;
   let running = false;
   let runTools: any[] = [];
   let responseRes: Response;
   const thinkingParser = new ThinkingContentParser();
 
-  // Drain both queues in batches to limit renders and storage updates,
-  // independent of the display refresh rate or a suspended animation frame.
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   function flush() {
+    if (timer === undefined) return;
     clearTimeout(timer);
     timer = undefined;
-    if (!reasoningRemainText && !remainText) return;
-    const reasoningChunk = reasoningRemainText;
-    const contentChunk = remainText;
-    reasoningRemainText = remainText = "";
-    reasoningText += reasoningChunk;
-    responseText += contentChunk;
-    if (options.onStreamUpdate) {
-      options.onStreamUpdate(responseText, reasoningText);
-    } else {
-      if (reasoningChunk) options.onReasoningUpdate?.(reasoningText, reasoningChunk);
-      if (contentChunk) options.onUpdate?.(responseText, contentChunk);
-    }
+    options.onUpdate?.({ content: responseText, reasoning: reasoningText });
   }
 
-  function enqueue(segments: StreamingContentSegment[]) {
+  function append(segments: StreamingContentSegment[]) {
+    if (!segments.length) return;
+    const hadAnswer = !!responseText;
     for (const segment of segments) {
-      if (segment.kind === "reasoning") reasoningRemainText += segment.content;
-      else remainText += segment.content;
+      if (segment.kind === "reasoning") reasoningText += segment.content;
+      else responseText += segment.content;
     }
+    timer ??= setTimeout(flush, 120);
+    if (!hadAnswer && responseText) flush();
   }
 
   function drainParser() {
-    enqueue(thinkingParser.finish());
+    append(thinkingParser.finish());
     flush();
   }
 
@@ -555,19 +546,14 @@ export function streamWithThink(
         if (!text || text.trim().length === 0) {
           return;
         }
+        let segments;
         try {
-          const chunk = parseSSE(text, runTools);
-          enqueue(thinkingParser.push(chunk));
+          segments = thinkingParser.push(parseSSE(text, runTools));
         } catch (e) {
           console.error("[Request] parse error", text, msg, e);
           return;
         }
-        if (remainText && !responseText) {
-          // Save the first answer together with any outstanding reasoning.
-          flush();
-        } else if (timer === undefined && (remainText || reasoningRemainText)) {
-          timer = setTimeout(flush, 120);
-        }
+        append(segments);
       },
       onclose() {
         finish();

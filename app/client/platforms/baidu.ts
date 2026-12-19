@@ -160,7 +160,7 @@ export class ErnieApi extends LLMApi {
             const fetchText = remainText.slice(0, fetchCount);
             responseText += fetchText;
             remainText = remainText.slice(fetchCount);
-            options.onUpdate?.(responseText, fetchText);
+            options.onUpdate?.({ content: responseText });
           }
 
           requestAnimationFrame(animateResponseText);

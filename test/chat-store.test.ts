@@ -324,7 +324,7 @@ describe("chat store persistence and owned lifecycles", () => {
     const run = await useChatStore.getState().onUserInput("question");
     const request = apiMocks.chat.mock.calls[0][0];
     write.mockClear();
-    request.onStreamUpdate("partial", "thought");
+    request.onUpdate({ content: "partial", reasoning: "thought" });
     expect(write).toHaveBeenCalledTimes(1);
     const saved = write.mock.calls[0][1];
     run.cancel();

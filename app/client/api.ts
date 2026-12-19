@@ -73,10 +73,8 @@ export interface ChatOptions {
   config: LLMConfig;
   tools?: ChatTools;
 
-  /** Publish both accumulated fields in a single store update when supported. */
-  onStreamUpdate?: (content: string, reasoning: string) => void;
-  onUpdate?: (message: string, chunk: string) => void;
-  onReasoningUpdate?: (reasoning: string, chunk: string) => void;
+  /** Accumulated text for this response, including reasoning when available. */
+  onUpdate?: (update: { content?: string; reasoning?: string }) => void;
   onFinish: (message: string, responseRes: Response) => void;
   onError?: (err: Error) => void;
   onController?: (controller: AbortController) => void;

@@ -143,9 +143,7 @@ function startProviderRun(
   try {
     const invocation = api.llm.chat({
       ...options,
-      onStreamUpdate: options.onStreamUpdate && whileRunning(options.onStreamUpdate),
       onUpdate: whileRunning(options.onUpdate),
-      onReasoningUpdate: whileRunning(options.onReasoningUpdate),
       onBeforeTool: whileRunning(options.onBeforeTool),
       onAfterTool: whileRunning(options.onAfterTool),
       onFinish(message, response) {
@@ -448,17 +446,6 @@ export function createChatOrchestrator(
           node.reasoningDurationMs ??= Math.max(0, Date.now() - reasoningStartedAt);
         }
       };
-      const publish = (message?: string, reasoning?: string) => {
-        if (reasoning) reasoningStartedAt ??= Date.now();
-        updateNode(command.sessionId, committedAssistant.id, (node) => {
-          node.streaming = true;
-          if (reasoning) node.reasoning = reasoning;
-          if (message) {
-            finishReasoningTiming(node);
-            node.content = message;
-          }
-        });
-      };
       const api = dependencies.createClient(modelConfig.providerName);
       const providerRun = startProviderRun(api, {
         messages: assembly.messages,
@@ -475,9 +462,16 @@ export function createChatOrchestrator(
           style: modelConfig.style,
         },
         tools: dependencies.resolveTools(session.mask.plugin ?? []),
-        onStreamUpdate: publish,
-        onUpdate: (message) => publish(message),
-        onReasoningUpdate: (reasoning) => publish(undefined, reasoning),
+        onUpdate({ content, reasoning }) {
+          if (reasoning) reasoningStartedAt ??= Date.now();
+          updateNode(command.sessionId, committedAssistant.id, (node) => {
+            if (reasoning) node.reasoning = reasoning;
+            if (content) {
+              finishReasoningTiming(node);
+              node.content = content;
+            }
+          });
+        },
         onBeforeTool(tool: Conversation.MessageTool) {
           updateNode(command.sessionId, committedAssistant.id, (node) => {
             node.tools.push(tool);
@@ -507,13 +501,19 @@ export function createChatOrchestrator(
         if (!release()) {
           return toChatRunResult({ status: "cancelled" });
         }
-        if (providerResult.status === "completed") {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
-            finishReasoningTiming(node);
-            node.streaming = false;
+        updateNode(command.sessionId, committedAssistant.id, (node) => {
+          finishReasoningTiming(node);
+          node.streaming = false;
+          if (providerResult.status === "completed") {
             node.content = providerResult.message;
             node.date = new Date().toLocaleString();
-          });
+          } else if (providerResult.status === "failed") {
+            node.content +=
+              "\n\n" + prettyObject({ error: true, message: providerResult.error.message });
+            node.isError = true;
+          }
+        });
+        if (providerResult.status === "completed") {
           try {
             dependencies.completionEffects.dispatch({
               sessionId: command.sessionId,
@@ -523,27 +523,7 @@ export function createChatOrchestrator(
           } catch (error) {
             console.error("[Chat Completion Effects]", error);
           }
-          return toChatRunResult(providerResult);
         }
-        if (providerResult.status === "cancelled") {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
-            finishReasoningTiming(node);
-            node.streaming = false;
-          });
-          return toChatRunResult(providerResult);
-        }
-
-        updateNode(command.sessionId, committedAssistant.id, (node) => {
-          finishReasoningTiming(node);
-          node.content +=
-            "\n\n" +
-            prettyObject({
-              error: true,
-              message: providerResult.error.message,
-            });
-          node.streaming = false;
-          node.isError = true;
-        });
         return toChatRunResult(providerResult);
       });
 

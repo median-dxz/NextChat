@@ -24,11 +24,11 @@ export function createDeferredClientApi() {
     fail(index: number, error: Error) {
       requests[index].onError?.(error);
     },
-    update(index: number, message: string, chunk = message) {
-      requests[index].onUpdate?.(message, chunk);
+    update(index: number, message: string) {
+      requests[index].onUpdate?.({ content: message });
     },
-    reasoning(index: number, message: string, chunk = message) {
-      requests[index].onReasoningUpdate?.(message, chunk);
+    reasoning(index: number, message: string) {
+      requests[index].onUpdate?.({ reasoning: message });
     },
   };
 }

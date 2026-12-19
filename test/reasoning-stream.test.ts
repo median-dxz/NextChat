@@ -21,19 +21,9 @@ vi.mock("@/app/utils/stream", () => ({ fetch: vi.fn() }));
 
 import { streamWithThink } from "../app/utils/chat";
 
-type StreamOptions = {
-  onUpdate: ReturnType<typeof vi.fn>;
-  onReasoningUpdate: ReturnType<typeof vi.fn>;
-  onFinish: ReturnType<typeof vi.fn>;
-  onError: ReturnType<typeof vi.fn>;
-  onBeforeTool: ReturnType<typeof vi.fn>;
-  onAfterTool: ReturnType<typeof vi.fn>;
-};
-
-function createOptions(): StreamOptions {
+function createOptions() {
   return {
     onUpdate: vi.fn(),
-    onReasoningUpdate: vi.fn(),
     onFinish: vi.fn(),
     onError: vi.fn(),
     onBeforeTool: vi.fn(),
@@ -42,9 +32,7 @@ function createOptions(): StreamOptions {
 }
 
 function createProcessToolMessageMock() {
-  return vi.fn(
-    (_requestPayload: any, _toolCallMessage: any, _toolCallResult: any[]) => {},
-  );
+  return vi.fn((_requestPayload: any, _toolCallMessage: any, _toolCallResult: any[]) => {});
 }
 
 function parseSSE(text: string, runTools: any[]) {
@@ -69,12 +57,10 @@ async function startStream(overrides?: {
   controller?: AbortController;
   funcs?: Record<string, Function>;
   processToolMessage?: ReturnType<typeof createProcessToolMessageMock>;
-  options?: StreamOptions;
 }) {
   const controller = overrides?.controller ?? new AbortController();
-  const options = overrides?.options ?? createOptions();
-  const processToolMessage =
-    overrides?.processToolMessage ?? createProcessToolMessageMock();
+  const options = createOptions();
+  const processToolMessage = overrides?.processToolMessage ?? createProcessToolMessageMock();
 
   streamWithThink(
     "/chat",
@@ -88,9 +74,7 @@ async function startStream(overrides?: {
     options,
   );
 
-  await vi.waitFor(() =>
-    expect(streamMocks.handlers.length).toBeGreaterThan(0),
-  );
+  await vi.waitFor(() => expect(streamMocks.handlers.length).toBeGreaterThan(0));
   const handler = streamMocks.handlers.at(-1);
   await openStream(handler);
   return { controller, handler, options, processToolMessage };
@@ -115,36 +99,23 @@ describe("streamWithThink reasoning lifecycle", () => {
     });
     handler.onmessage({ data: "[DONE]" });
 
-    expect(options.onReasoningUpdate).not.toHaveBeenCalled();
-    expect(options.onFinish).toHaveBeenCalledWith(
-      "plain answer",
-      expect.any(Response),
-    );
+    expect(options.onUpdate).toHaveBeenCalledExactlyOnceWith({
+      content: "plain answer",
+      reasoning: "",
+    });
+    expect(options.onFinish).toHaveBeenCalledWith("plain answer", expect.any(Response));
     expect(options.onError).not.toHaveBeenCalled();
   });
 
-  test("emits accumulated reasoning before accumulated final content", async () => {
+  test("publishes reasoning while waiting for the first answer", async () => {
     const { handler, options } = await startStream();
-
-    handler.onmessage({
-      data: JSON.stringify({ reasoning: "think" }),
-    });
-
-    handler.onmessage({
-      data: JSON.stringify({ content: "answer" }),
-    });
-    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith("think", "think");
-    expect(options.onUpdate).toHaveBeenLastCalledWith("answer", "answer");
-    expect(options.onReasoningUpdate.mock.invocationCallOrder[0]).toBeLessThan(
-      options.onUpdate.mock.invocationCallOrder[0],
-    );
-
-    handler.onmessage({ data: "[DONE]" });
-    expect(options.onFinish).toHaveBeenCalledWith(
-      "answer",
-      expect.any(Response),
-    );
-    expect(options.onError).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    handler.onmessage({ data: JSON.stringify({ reasoning: "think" }) });
+    vi.advanceTimersByTime(120);
+    expect(options.onUpdate).toHaveBeenCalledExactlyOnceWith({ content: "", reasoning: "think" });
+    handler.onmessage({ data: JSON.stringify({ content: "answer" }) });
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "answer", reasoning: "think" });
+    handler.onclose();
   });
 
   test("checkpoints a mixed delta immediately and batches bursts before DONE", async () => {
@@ -152,8 +123,7 @@ describe("streamWithThink reasoning lifecycle", () => {
     vi.useFakeTimers();
     const reasoning = "想".repeat(20000);
     handler.onmessage({ data: JSON.stringify({ reasoning, content: "开头" }) });
-    expect(options.onReasoningUpdate).toHaveBeenCalledWith(reasoning, reasoning);
-    expect(options.onUpdate).toHaveBeenCalledWith("开头", "开头");
+    expect(options.onUpdate).toHaveBeenCalledWith({ content: "开头", reasoning });
 
     const chunk = "文".repeat(100);
     for (let i = 0; i < 1000; i++) {
@@ -164,26 +134,25 @@ describe("streamWithThink reasoning lifecycle", () => {
     vi.advanceTimersByTime(120);
     const body = chunk.repeat(1000) + "尾";
     expect(options.onUpdate).toHaveBeenCalledTimes(2);
-    expect(options.onUpdate).toHaveBeenLastCalledWith("开头" + body, body);
-    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith(reasoning + "补充", "补充");
+    expect(options.onUpdate).toHaveBeenLastCalledWith({
+      content: "开头" + body,
+      reasoning: reasoning + "补充",
+    });
     handler.onclose();
     expect(options.onFinish).toHaveBeenCalledWith("开头" + body, expect.any(Response));
   });
 
   test("publishes a single snapshot per batch for the chat store", async () => {
-    const options = { ...createOptions(), onStreamUpdate: vi.fn() };
-    const { handler } = await startStream({ options });
+    const { handler, options } = await startStream();
     vi.useFakeTimers();
     handler.onmessage({ data: JSON.stringify({ reasoning: "r" }) });
     handler.onmessage({ data: JSON.stringify({ reasoning: "2", content: "first" }) });
-    expect(options.onStreamUpdate).toHaveBeenCalledExactlyOnceWith("first", "r2");
+    expect(options.onUpdate).toHaveBeenCalledExactlyOnceWith({ content: "first", reasoning: "r2" });
     handler.onmessage({ data: JSON.stringify({ content: "second" }) });
     handler.onmessage({ data: "[DONE]" });
     vi.advanceTimersByTime(500);
-    expect(options.onStreamUpdate).toHaveBeenCalledTimes(2);
-    expect(options.onStreamUpdate).toHaveBeenLastCalledWith("firstsecond", "r2");
-    expect(options.onUpdate).not.toHaveBeenCalled();
-    expect(options.onReasoningUpdate).not.toHaveBeenCalled();
+    expect(options.onUpdate).toHaveBeenCalledTimes(2);
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "firstsecond", reasoning: "r2" });
   });
 
   test("flushes buffered text on network error and stops publishing", async () => {
@@ -194,7 +163,7 @@ describe("streamWithThink reasoning lifecycle", () => {
     const error = new Error("offline");
     expect(() => handler.onerror(error)).toThrow(error);
     vi.advanceTimersByTime(500);
-    expect(options.onUpdate).toHaveBeenLastCalledWith("firstsecond", "second");
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "firstsecond", reasoning: "" });
     expect(options.onUpdate).toHaveBeenCalledTimes(2);
     expect(options.onError).toHaveBeenCalledWith(error);
     expect(options.onFinish).not.toHaveBeenCalled();
@@ -208,10 +177,7 @@ describe("streamWithThink reasoning lifecycle", () => {
     });
     handler.onmessage({ data: "[DONE]" });
 
-    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith(
-      "reasoning only",
-      "reasoning only",
-    );
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "", reasoning: "reasoning only" });
     expect(options.onFinish).toHaveBeenCalledWith("", expect.any(Response));
     expect(options.onError).not.toHaveBeenCalled();
   });
@@ -226,11 +192,8 @@ describe("streamWithThink reasoning lifecycle", () => {
     }
     handler.onmessage({ data: "[DONE]" });
 
-    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith("step", "step");
-    expect(options.onFinish).toHaveBeenCalledWith(
-      "answer",
-      expect.any(Response),
-    );
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "answer", reasoning: "step" });
+    expect(options.onFinish).toHaveBeenCalledWith("answer", expect.any(Response));
     expect(options.onError).not.toHaveBeenCalled();
   });
 
@@ -243,13 +206,10 @@ describe("streamWithThink reasoning lifecycle", () => {
     });
     handler.onmessage({ data: JSON.stringify({ content: " tail" }) });
     controller.abort();
-    expect(options.onUpdate).toHaveBeenLastCalledWith("partial tail", " tail");
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "partial tail", reasoning: "" });
 
     expect(options.onFinish).toHaveBeenCalledTimes(1);
-    expect(options.onFinish).toHaveBeenCalledWith(
-      "partial tail",
-      expect.any(Response),
-    );
+    expect(options.onFinish).toHaveBeenCalledWith("partial tail", expect.any(Response));
     expect(options.onError).not.toHaveBeenCalled();
   });
 
@@ -285,9 +245,6 @@ describe("streamWithThink reasoning lifecycle", () => {
       content: "result",
       isError: false,
     });
-    expect(options.onFinish).toHaveBeenCalledWith(
-      "after tool",
-      expect.any(Response),
-    );
+    expect(options.onFinish).toHaveBeenCalledWith("after tool", expect.any(Response));
   });
 });
