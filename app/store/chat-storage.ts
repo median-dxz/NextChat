@@ -146,8 +146,7 @@ function assemble(
 }
 
 export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
-  let committed: Snapshot | undefined;
-  let revision: string | undefined;
+  let baseline: { revision: string; state: Snapshot } | undefined;
   let pending: PendingBatch | undefined;
   let active: Promise<void> | undefined;
   let readable = false;
@@ -166,15 +165,16 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
         const current = await promisifyRequest<ChatRoot | string | undefined>(
           keyvalStore.get(name),
         );
-        // Another tab may have replaced the baseline. Never apply a delta to
-        // an unrelated snapshot. Preserve the existing last-writer-wins behavior.
-        const previous =
-          isChatRoot(current) && current.revision === revision ? committed : undefined;
 
-        if (!previous) {
+        // Another tab may have replaced the snapshot since our last write.
+        let previous: Snapshot | undefined;
+        if (baseline && isChatRoot(current) && current.revision === baseline.revision) {
+          previous = baseline.state;
+        } else {
           sessionsStore.clear();
           nodesStore.clear();
         }
+
         writeChanges(sessionsStore, nodesStore, value.state, previous);
         const { sessions, ...fields } = value.state;
         keyvalStore.put(
@@ -188,8 +188,7 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
         await promisifyRequest(tx);
       },
     );
-    committed = value.state;
-    revision = nextRevision;
+    baseline = { revision: nextRevision, state: value.state };
     if (hasLegacyLocalStorage) {
       hasLegacyLocalStorage = false;
       removeLegacyLocalStorage(name);
@@ -220,8 +219,7 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
       if (active) await active;
       readable = false;
       hasLegacyLocalStorage = false;
-      committed = undefined;
-      revision = undefined;
+      baseline = undefined;
 
       const [root, sessionKeys, sessionRows, nodeKeys, nodeRows] = await withStorageTransaction(
         [KEYVAL_STORE, SESSIONS_STORE, NODES_STORE],
@@ -241,7 +239,7 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
       );
 
       let saved: StorageValue<SerializedChatState> | null = null;
-      let fromLegacy = false;
+      let revision: string | undefined;
 
       if (root !== undefined) {
         if (isChatRoot(root)) {
@@ -249,13 +247,11 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
           revision = root.revision;
         } else if (typeof root === "string") {
           saved = parseLegacyStorageValue<SerializedChatState>(root);
-          fromLegacy = true;
         } else {
           throw new Error("Invalid persisted chat root");
         }
       } else {
         saved = readLegacyLocalStorage<SerializedChatState>(name);
-        fromLegacy = saved !== null;
       }
 
       if (!saved) {
@@ -263,7 +259,7 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
         return null;
       }
 
-      hasLegacyLocalStorage = fromLegacy;
+      hasLegacyLocalStorage = revision === undefined;
 
       // Zustand passes older versions directly to the existing migrate hook.
       if (typeof saved.version === "number" && saved.version !== CHAT_STORAGE_VERSION) {
@@ -276,10 +272,10 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
         sessions: saved.state.sessions.map(restoreChatSession),
       };
 
-      if (fromLegacy) {
+      if (revision === undefined) {
         await save(name, { state, version: CHAT_STORAGE_VERSION });
       } else {
-        committed = state;
+        baseline = { revision, state };
       }
 
       readable = true;
@@ -307,8 +303,7 @@ export function createChatStorage(): PersistStorage<Snapshot, Promise<void>> {
       pending = undefined;
       if (active) await active;
 
-      committed = undefined;
-      revision = undefined;
+      baseline = undefined;
 
       await withStorageTransaction(
         [KEYVAL_STORE, SESSIONS_STORE, NODES_STORE],

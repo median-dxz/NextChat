@@ -19,6 +19,8 @@ const keyval = rawStore(KEYVAL_STORE);
 const sessions = rawStore(SESSIONS_STORE);
 const nodes = rawStore(NODES_STORE);
 
+const reload = async () => (await createChatStorage().getItem(name))!.state;
+
 function snapshot() {
   const session = {
     ...useChatStore.getState().currentSession(),
@@ -69,14 +71,14 @@ test("writes only the changed node and root without touching localStorage, and i
   expect(removeLocal).not.toHaveBeenCalled();
 
   localStorage.setItem(name, "{corrupt-legacy");
-  const saved = (await createChatStorage().getItem(name))!;
-  expect(saved.state.currentSessionIndex).toBe(1);
-  expect(saved.state.sessions[0].messages[1]).toMatchObject({
+  const saved = await reload();
+  expect(saved.currentSessionIndex).toBe(1);
+  expect(saved.sessions[0].messages[1]).toMatchObject({
     content: "answer",
     reasoning: "thinking",
     streaming: false,
   });
-  expect(saved.state.sessions[1].messages[1].content).toBe("partial");
+  expect(saved.sessions[1].messages[1].content).toBe("partial");
 });
 
 test("preserves legacy localStorage on migrate throw or write abort without _hasHydrated, then retries cleanly", async () => {
@@ -162,7 +164,7 @@ test("a burst keeps the first and newest snapshots and deletes removed session r
   }
   await Promise.all([first, last]);
   expect(write.mock.calls.filter(([, key]) => key === name)).toHaveLength(2);
-  expect((await createChatStorage().getItem(name))?.state).toMatchObject({
+  expect(await reload()).toMatchObject({
     sessions: [{ id: "two", topic: "changed", messages: [{ id: "user" }] }],
     lastInput: "5",
   });
@@ -203,9 +205,9 @@ test("rejects and aborts partial updates on a failed write, then retries against
       throw new Error("quota");
     });
   await expect(storage.setItem(name, updated)).rejects.toThrow("quota");
-  expect((await createChatStorage().getItem(name))?.state.sessions[0].topic).toBe(first.topic);
+  expect((await reload()).sessions[0].topic).toBe(first.topic);
   await storage.setItem(name, updated);
-  expect((await createChatStorage().getItem(name))?.state.sessions[0].topic).toBe("updated");
+  expect((await reload()).sessions[0].topic).toBe("updated");
 });
 
 test("restores session order and message order across tabs with different baselines", async () => {
@@ -221,9 +223,9 @@ test("restores session order and message order across tabs with different baseli
     ...other,
     state: { ...other.state, sessions: other.state.sessions.slice().reverse() },
   });
-  const saved = (await createChatStorage().getItem(name))!;
-  expect(saved.state.sessions.map((s) => s.id)).toEqual([second.id, first.id]);
-  expect(saved.state.sessions[0].messages.map((m) => m.id)).toEqual(["user", "bot"]);
+  const saved = await reload();
+  expect(saved.sessions.map((s) => s.id)).toEqual([second.id, first.id]);
+  expect(saved.sessions[0].messages.map((m) => m.id)).toEqual(["user", "bot"]);
 });
 
 test("does not replace a broken snapshot with default data on a failed read", async () => {
