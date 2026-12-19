@@ -30,14 +30,6 @@ type StreamOptions = {
   onAfterTool: ReturnType<typeof vi.fn>;
 };
 
-const animationFrames: FrameRequestCallback[] = [];
-
-function flushAnimationFrames(limit = 100) {
-  for (let i = 0; i < limit && animationFrames.length > 0; i += 1) {
-    animationFrames.shift()?.(i);
-  }
-}
-
 function createOptions(): StreamOptions {
   return {
     onUpdate: vi.fn(),
@@ -59,7 +51,7 @@ function parseSSE(text: string, runTools: any[]) {
   const event = JSON.parse(text);
   if (event.tool) {
     runTools.push(event.tool);
-    return { isThinking: false, content: "" };
+    return { content: "" };
   }
   return event;
 }
@@ -107,15 +99,10 @@ async function startStream(overrides?: {
 beforeEach(() => {
   streamMocks.handlers.length = 0;
   streamMocks.fetchEventSource.mockClear();
-  animationFrames.length = 0;
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    animationFrames.push(callback);
-    return animationFrames.length;
-  });
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -124,10 +111,9 @@ describe("streamWithThink reasoning lifecycle", () => {
     const { handler, options } = await startStream();
 
     handler.onmessage({
-      data: JSON.stringify({ isThinking: false, content: "plain answer" }),
+      data: JSON.stringify({ content: "plain answer" }),
     });
     handler.onmessage({ data: "[DONE]" });
-    flushAnimationFrames();
 
     expect(options.onReasoningUpdate).not.toHaveBeenCalled();
     expect(options.onFinish).toHaveBeenCalledWith(
@@ -141,22 +127,19 @@ describe("streamWithThink reasoning lifecycle", () => {
     const { handler, options } = await startStream();
 
     handler.onmessage({
-      data: JSON.stringify({ isThinking: true, content: "think" }),
+      data: JSON.stringify({ reasoning: "think" }),
     });
-    flushAnimationFrames(10);
-    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith("think", "k");
 
     handler.onmessage({
-      data: JSON.stringify({ isThinking: false, content: "answer" }),
+      data: JSON.stringify({ content: "answer" }),
     });
-    flushAnimationFrames(10);
-    expect(options.onUpdate).toHaveBeenLastCalledWith("answer", "r");
+    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith("think", "think");
+    expect(options.onUpdate).toHaveBeenLastCalledWith("answer", "answer");
     expect(options.onReasoningUpdate.mock.invocationCallOrder[0]).toBeLessThan(
       options.onUpdate.mock.invocationCallOrder[0],
     );
 
     handler.onmessage({ data: "[DONE]" });
-    flushAnimationFrames();
     expect(options.onFinish).toHaveBeenCalledWith(
       "answer",
       expect.any(Response),
@@ -164,14 +147,66 @@ describe("streamWithThink reasoning lifecycle", () => {
     expect(options.onError).not.toHaveBeenCalled();
   });
 
+  test("checkpoints a mixed delta immediately and batches bursts before DONE", async () => {
+    const { handler, options } = await startStream();
+    vi.useFakeTimers();
+    const reasoning = "想".repeat(20000);
+    handler.onmessage({ data: JSON.stringify({ reasoning, content: "开头" }) });
+    expect(options.onReasoningUpdate).toHaveBeenCalledWith(reasoning, reasoning);
+    expect(options.onUpdate).toHaveBeenCalledWith("开头", "开头");
+
+    const chunk = "文".repeat(100);
+    for (let i = 0; i < 1000; i++) {
+      handler.onmessage({ data: JSON.stringify({ content: chunk }) });
+    }
+    handler.onmessage({ data: JSON.stringify({ reasoning: "补充", content: "尾" }) });
+    expect(options.onUpdate).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(120);
+    const body = chunk.repeat(1000) + "尾";
+    expect(options.onUpdate).toHaveBeenCalledTimes(2);
+    expect(options.onUpdate).toHaveBeenLastCalledWith("开头" + body, body);
+    expect(options.onReasoningUpdate).toHaveBeenLastCalledWith(reasoning + "补充", "补充");
+    handler.onclose();
+    expect(options.onFinish).toHaveBeenCalledWith("开头" + body, expect.any(Response));
+  });
+
+  test("publishes a single snapshot per batch for the chat store", async () => {
+    const options = { ...createOptions(), onStreamUpdate: vi.fn() };
+    const { handler } = await startStream({ options });
+    vi.useFakeTimers();
+    handler.onmessage({ data: JSON.stringify({ reasoning: "r" }) });
+    handler.onmessage({ data: JSON.stringify({ reasoning: "2", content: "first" }) });
+    expect(options.onStreamUpdate).toHaveBeenCalledExactlyOnceWith("first", "r2");
+    handler.onmessage({ data: JSON.stringify({ content: "second" }) });
+    handler.onmessage({ data: "[DONE]" });
+    vi.advanceTimersByTime(500);
+    expect(options.onStreamUpdate).toHaveBeenCalledTimes(2);
+    expect(options.onStreamUpdate).toHaveBeenLastCalledWith("firstsecond", "r2");
+    expect(options.onUpdate).not.toHaveBeenCalled();
+    expect(options.onReasoningUpdate).not.toHaveBeenCalled();
+  });
+
+  test("flushes buffered text on network error and stops publishing", async () => {
+    const { handler, options } = await startStream();
+    vi.useFakeTimers();
+    handler.onmessage({ data: JSON.stringify({ content: "first" }) });
+    handler.onmessage({ data: JSON.stringify({ content: "second" }) });
+    const error = new Error("offline");
+    expect(() => handler.onerror(error)).toThrow(error);
+    vi.advanceTimersByTime(500);
+    expect(options.onUpdate).toHaveBeenLastCalledWith("firstsecond", "second");
+    expect(options.onUpdate).toHaveBeenCalledTimes(2);
+    expect(options.onError).toHaveBeenCalledWith(error);
+    expect(options.onFinish).not.toHaveBeenCalled();
+  });
+
   test("does not report a reasoning-only response as empty", async () => {
     const { handler, options } = await startStream();
 
     handler.onmessage({
-      data: JSON.stringify({ isThinking: true, content: "reasoning only" }),
+      data: JSON.stringify({ reasoning: "reasoning only" }),
     });
     handler.onmessage({ data: "[DONE]" });
-    flushAnimationFrames();
 
     expect(options.onReasoningUpdate).toHaveBeenLastCalledWith(
       "reasoning only",
@@ -186,11 +221,10 @@ describe("streamWithThink reasoning lifecycle", () => {
 
     for (const content of ["<thi", "nk>step</thi", "nk>answer"]) {
       handler.onmessage({
-        data: JSON.stringify({ isThinking: false, content }),
+        data: JSON.stringify({ content }),
       });
     }
     handler.onmessage({ data: "[DONE]" });
-    flushAnimationFrames();
 
     expect(options.onReasoningUpdate).toHaveBeenLastCalledWith("step", "step");
     expect(options.onFinish).toHaveBeenCalledWith(
@@ -205,15 +239,15 @@ describe("streamWithThink reasoning lifecycle", () => {
     const { handler, options } = await startStream({ controller });
 
     handler.onmessage({
-      data: JSON.stringify({ isThinking: false, content: "partial" }),
+      data: JSON.stringify({ content: "partial" }),
     });
-    flushAnimationFrames(10);
+    handler.onmessage({ data: JSON.stringify({ content: " tail" }) });
     controller.abort();
-    flushAnimationFrames();
+    expect(options.onUpdate).toHaveBeenLastCalledWith("partial tail", " tail");
 
     expect(options.onFinish).toHaveBeenCalledTimes(1);
     expect(options.onFinish).toHaveBeenCalledWith(
-      "partial",
+      "partial tail",
       expect.any(Response),
     );
     expect(options.onError).not.toHaveBeenCalled();
@@ -241,10 +275,9 @@ describe("streamWithThink reasoning lifecycle", () => {
     const restartedHandler = streamMocks.handlers[1];
     await openStream(restartedHandler);
     restartedHandler.onmessage({
-      data: JSON.stringify({ isThinking: false, content: "after tool" }),
+      data: JSON.stringify({ content: "after tool" }),
     });
     restartedHandler.onmessage({ data: "[DONE]" });
-    flushAnimationFrames();
 
     expect(options.onBeforeTool).toHaveBeenCalledWith(tool);
     expect(options.onAfterTool).toHaveBeenCalledWith({

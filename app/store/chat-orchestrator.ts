@@ -143,6 +143,7 @@ function startProviderRun(
   try {
     const invocation = api.llm.chat({
       ...options,
+      onStreamUpdate: options.onStreamUpdate && whileRunning(options.onStreamUpdate),
       onUpdate: whileRunning(options.onUpdate),
       onReasoningUpdate: whileRunning(options.onReasoningUpdate),
       onBeforeTool: whileRunning(options.onBeforeTool),
@@ -442,10 +443,20 @@ export function createChatOrchestrator(
         });
 
       let reasoningStartedAt: number | undefined;
-      const finishReasoningTiming = () => {
-        if (reasoningStartedAt === undefined) return;
+      const finishReasoningTiming: NodeUpdater = (node) => {
+        if (reasoningStartedAt !== undefined) {
+          node.reasoningDurationMs ??= Math.max(0, Date.now() - reasoningStartedAt);
+        }
+      };
+      const publish = (message?: string, reasoning?: string) => {
+        if (reasoning) reasoningStartedAt ??= Date.now();
         updateNode(command.sessionId, committedAssistant.id, (node) => {
-          node.reasoningDurationMs ??= Math.max(0, Date.now() - reasoningStartedAt!);
+          node.streaming = true;
+          if (reasoning) node.reasoning = reasoning;
+          if (message) {
+            finishReasoningTiming(node);
+            node.content = message;
+          }
         });
       };
       const api = dependencies.createClient(modelConfig.providerName);
@@ -464,20 +475,9 @@ export function createChatOrchestrator(
           style: modelConfig.style,
         },
         tools: dependencies.resolveTools(session.mask.plugin ?? []),
-        onUpdate(message) {
-          if (message) finishReasoningTiming();
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
-            node.streaming = true;
-            if (message) node.content = message;
-          });
-        },
-        onReasoningUpdate(reasoning) {
-          reasoningStartedAt ??= Date.now();
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
-            node.streaming = true;
-            node.reasoning = reasoning;
-          });
-        },
+        onStreamUpdate: publish,
+        onUpdate: (message) => publish(message),
+        onReasoningUpdate: (reasoning) => publish(undefined, reasoning),
         onBeforeTool(tool: Conversation.MessageTool) {
           updateNode(command.sessionId, committedAssistant.id, (node) => {
             node.tools.push(tool);
@@ -507,9 +507,9 @@ export function createChatOrchestrator(
         if (!release()) {
           return toChatRunResult({ status: "cancelled" });
         }
-        finishReasoningTiming();
         if (providerResult.status === "completed") {
           updateNode(command.sessionId, committedAssistant.id, (node) => {
+            finishReasoningTiming(node);
             node.streaming = false;
             node.content = providerResult.message;
             node.date = new Date().toLocaleString();
@@ -527,12 +527,14 @@ export function createChatOrchestrator(
         }
         if (providerResult.status === "cancelled") {
           updateNode(command.sessionId, committedAssistant.id, (node) => {
+            finishReasoningTiming(node);
             node.streaming = false;
           });
           return toChatRunResult(providerResult);
         }
 
         updateNode(command.sessionId, committedAssistant.id, (node) => {
+          finishReasoningTiming(node);
           node.content +=
             "\n\n" +
             prettyObject({

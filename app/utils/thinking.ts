@@ -23,19 +23,21 @@ export class ThinkingContentParser {
   private pendingContent = "";
 
   push({
-    isThinking: isReasoning,
+    reasoning,
     content,
   }: {
-    isThinking: boolean;
-    content: string | undefined;
+    reasoning?: string | null;
+    content?: string | null;
   }): StreamingContentSegment[] {
-    if (!content) return [];
-
-    if (isReasoning) {
+    if (reasoning) {
+      const segments = this.finish();
       this.mode = "content";
-      return [{ kind: "reasoning", content }];
+      segments.push({ kind: "reasoning", content: reasoning });
+      if (content) segments.push({ kind: "content", content });
+      return segments;
     }
 
+    if (!content) return [];
     if (this.mode === "content") return [{ kind: "content", content }];
 
     this.pendingContent += content;

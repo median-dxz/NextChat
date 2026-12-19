@@ -73,6 +73,8 @@ export interface ChatOptions {
   config: LLMConfig;
   tools?: ChatTools;
 
+  /** Publish both accumulated fields in a single store update when supported. */
+  onStreamUpdate?: (content: string, reasoning: string) => void;
   onUpdate?: (message: string, chunk: string) => void;
   onReasoningUpdate?: (reasoning: string, chunk: string) => void;
   onFinish: (message: string, responseRes: Response) => void;
