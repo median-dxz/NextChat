@@ -492,12 +492,20 @@ export function createChatOrchestrator(
         if (!release()) {
           return toChatRunResult({ status: "cancelled" });
         }
-        if (providerResult.status === "completed") {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
-            node.streaming = false;
+
+        updateNode(command.sessionId, committedAssistant.id, (node) => {
+          node.streaming = false;
+          if (providerResult.status === "completed") {
             node.content = providerResult.message;
             node.date = new Date().toLocaleString();
-          });
+          } else if (providerResult.status === "failed") {
+            node.content +=
+              "\n\n" + prettyObject({ error: true, message: providerResult.error.message });
+            node.isError = true;
+          }
+        });
+
+        if (providerResult.status === "completed") {
           try {
             dependencies.completionEffects.dispatch({
               sessionId: command.sessionId,
@@ -507,25 +515,8 @@ export function createChatOrchestrator(
           } catch (error) {
             console.error("[Chat Completion Effects]", error);
           }
-          return toChatRunResult(providerResult);
-        }
-        if (providerResult.status === "cancelled") {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
-            node.streaming = false;
-          });
-          return toChatRunResult(providerResult);
         }
 
-        updateNode(command.sessionId, committedAssistant.id, (node) => {
-          node.content +=
-            "\n\n" +
-            prettyObject({
-              error: true,
-              message: providerResult.error.message,
-            });
-          node.streaming = false;
-          node.isError = true;
-        });
         return toChatRunResult(providerResult);
       });
 
