@@ -35,7 +35,6 @@ vi.mock("../app/store/prompt", () => ({
 import { DEFAULT_TOPIC, useChatStore } from "../app/store/chat";
 import { useAppConfig } from "../app/store/config";
 import { StoreKey } from "../app/constant";
-import { indexedDBStorage } from "../app/utils/indexedDB-storage";
 import {
   deserializeAppState,
   getLocalAppState,
@@ -86,7 +85,7 @@ function setSession(messages: Conversation.Message[]) {
 }
 
 function mockPersistedChatState(version: number, sessions: unknown[]) {
-  vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(
+  vi.spyOn(Storage.prototype, "getItem").mockReturnValue(
     JSON.stringify({
       state: {
         sessions,
@@ -296,7 +295,7 @@ describe("chat store persistence and owned lifecycles", () => {
       mask: legacyMask,
     };
     mockPersistedChatState(3.3, [persistedSession]);
-    const write = vi.spyOn(indexedDBStorage, "setItem").mockResolvedValue();
+    const write = vi.spyOn(Storage.prototype, "setItem");
 
     await useChatStore.persist.rehydrate();
 
@@ -318,6 +317,25 @@ describe("chat store persistence and owned lifecycles", () => {
     expect(migrated).not.toHaveProperty("clearContextIndex");
     expect(migrated.mask.context).toEqual(legacyMask.context);
     expect(() => Conversation(migrated).validate()).not.toThrow();
+  });
+
+  test("saves reasoning and the partial answer together before the stream finishes", async () => {
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    const run = await useChatStore.getState().onUserInput("question");
+    const request = apiMocks.chat.mock.calls[0][0];
+    write.mockClear();
+    request.onStreamUpdate("partial", "thought");
+    expect(write).toHaveBeenCalledTimes(1);
+    const saved = write.mock.calls[0][1];
+    run.cancel();
+    await run.completion;
+    vi.spyOn(Storage.prototype, "getItem").mockReturnValue(saved);
+    await useChatStore.persist.rehydrate();
+    expect(useChatStore.getState().currentSession().messages.at(-1)).toMatchObject({
+      content: "partial",
+      reasoning: "thought",
+      streaming: false,
+    });
   });
 
   test("round-trips a branched conversation without changing its live state", async () => {
@@ -345,7 +363,7 @@ describe("chat store persistence and owned lifecycles", () => {
     session.activeCursorId = branch.id;
     session.pinnedInputs = [Conversation.createMessage({ role: "system", content: "pinned" })];
     const before = structuredClone(session);
-    const write = vi.spyOn(indexedDBStorage, "setItem").mockResolvedValue();
+    const write = vi.spyOn(Storage.prototype, "setItem");
     useChatStore.setState({ sessions: [session] });
     const saved = write.mock.calls.at(-1)![1];
     const savedSession = JSON.parse(saved).state.sessions[0];
@@ -353,7 +371,7 @@ describe("chat store persistence and owned lifecycles", () => {
       expect(item).not.toHaveProperty("streaming");
     }
     expect(useChatStore.getState().currentSession()).toEqual(before);
-    vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(saved);
+    vi.spyOn(Storage.prototype, "getItem").mockReturnValue(saved);
     setSession([]);
     await useChatStore.persist.rehydrate();
     const restored = useChatStore.getState().currentSession();

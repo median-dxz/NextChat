@@ -28,11 +28,16 @@ export function createPersistStore<T extends object, M, P = T & M & MakeUpdater<
   const oldOnRehydrateStorage = persistOptions.onRehydrateStorage;
   const options: PersistOptions<Store, P> = {
     ...persistOptions,
-    storage: createJSONStorage<P>(() => indexedDBStorage),
+    storage: persistOptions.storage ?? createJSONStorage<P>(() => indexedDBStorage),
     onRehydrateStorage: (state) => {
       const oldOnFinishHydration = oldOnRehydrateStorage?.(state);
       return (rehydratedState, error) => {
         oldOnFinishHydration?.(rehydratedState, error);
+        if (error && persistOptions.storage) {
+          // Do not persist the default state over a failed read or migration.
+          console.error("Failed to hydrate", persistOptions.name, error);
+          return;
+        }
         state.setHasHydrated(true);
       };
     },

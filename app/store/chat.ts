@@ -28,6 +28,7 @@ import { Conversation } from "../utils/conversation";
 import { ChatSessionEditor } from "./chat-session-editor";
 import { prettyObject } from "../utils/format";
 import { collectModelsWithDefaultModel, normalizePersistedModelConfig } from "../utils/model";
+import { createChatStorage, serializeChatNode } from "./chat-storage";
 import { createPersistStore } from "../utils/store";
 import { estimateTokenLength } from "../utils/token";
 import { useAccessStore } from "./access";
@@ -93,15 +94,7 @@ function createEmptySession(): ChatSession {
 export function serializeChatSession(session: ChatSession) {
   return {
     ...session,
-    messages: session.messages.map((node) =>
-      Conversation.serializeNode({
-        ...node,
-        // A saved empty in-flight response must remain retryable after an immediate reload.
-        isError:
-          node.isError ||
-          (node.streaming && node.content.length === 0 && node.reasoning.length === 0),
-      }),
-    ),
+    messages: session.messages.map(serializeChatNode),
     pinnedInputs: session.pinnedInputs.map(Conversation.serializeMessage),
   };
 }
@@ -237,6 +230,14 @@ export function serializeChatState(
     _hasHydrated: state._hasHydrated,
   };
 }
+
+const chatVersion = 4.1;
+const chatStorage = createChatStorage(
+  chatVersion,
+  restoreChatSession,
+  serializeChatState,
+  localStorage,
+);
 
 export const useChatStore = createPersistStore(
   DEFAULT_CHAT_STATE,
@@ -824,6 +825,7 @@ export const useChatStore = createPersistStore(
       },
 
       async clearAllData() {
+        await chatStorage.removeItem(StoreKey.Chat);
         await indexedDBStorage.clear();
         localStorage.clear();
         location.reload();
@@ -933,22 +935,15 @@ export const useChatStore = createPersistStore(
   },
   {
     name: StoreKey.Chat,
-    version: 4.1,
-    partialize: serializeChatState,
-
-    merge(persistedState, currentState) {
-      const restoredState = persistedState as
-        Partial<ReturnType<typeof serializeChatState>> | undefined;
-      const sessions = restoredState?.sessions
-        ? restoredState.sessions.map(restoreChatSession)
-        : currentState.sessions;
-
-      return {
-        ...currentState,
-        ...restoredState,
-        sessions,
-      };
-    },
+    version: chatVersion,
+    storage: chatStorage,
+    partialize: ({ sessions, currentSessionIndex, lastInput, lastUpdateTime, _hasHydrated }) => ({
+      sessions,
+      currentSessionIndex,
+      lastInput,
+      lastUpdateTime,
+      _hasHydrated,
+    }),
 
     migrate(persistedState, version) {
       const state = persistedState as any;
@@ -1010,12 +1005,12 @@ export const useChatStore = createPersistStore(
         });
       }
 
-      return serializeChatState({
+      return {
         ...newState,
         sessions: newState.sessions.map(restoreChatSession),
         lastUpdateTime: state.lastUpdateTime ?? 0,
         _hasHydrated: state._hasHydrated ?? false,
-      });
+      };
     },
   },
 );
