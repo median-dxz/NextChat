@@ -117,6 +117,9 @@ export class DeepSeekApi extends LLMApi {
       if (shouldStream) {
         const tools = options.tools?.definitions ?? [];
         const funcs = options.tools?.handlers ?? {};
+        // Keep native deltas scoped to this tool round, separate from cumulative UI text.
+        let roundReasoning = "";
+        let roundContent = "";
         return streamWithThink(
           chatPath,
           requestPayload,
@@ -157,18 +160,18 @@ export class DeepSeekApi extends LLMApi {
             const reasoning = choices[0]?.delta?.reasoning_content;
             const content = choices[0]?.delta?.content;
 
+            if (tools.length) {
+              if (reasoning) roundReasoning += reasoning;
+              if (content) roundContent += content;
+            }
             return { reasoning, content };
           },
-          // processToolMessage, include tool_calls message and tool call results
-          (requestPayload: RequestPayload, toolCallMessage: any, toolCallResult: any[]) => {
-            // @ts-ignore
-            requestPayload?.messages?.splice(
-              // @ts-ignore
-              requestPayload?.messages?.length,
-              0,
-              toolCallMessage,
-              ...toolCallResult,
-            );
+          (payload, assistant, results) => {
+            if (roundReasoning) assistant.reasoning_content = roundReasoning;
+            if (roundContent) assistant.content = roundContent;
+            payload.messages.push(assistant, ...results);
+            roundReasoning = "";
+            roundContent = "";
           },
           options,
         );
