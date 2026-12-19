@@ -105,6 +105,7 @@ export function createChatStorage(
 ): PersistStorage<Snapshot, Promise<void>> {
   let baseline: { revision: string; state: Snapshot } | undefined;
   let backend: "indexedDB" | "localStorage" | undefined;
+  let migrating: string | null = null;
   let pending: Value | undefined;
   let active: Promise<void> | undefined;
 
@@ -114,7 +115,7 @@ export function createChatStorage(
       const current = await promisifyRequest<Root | string | undefined>(store.get(name));
       // A different tab may have replaced our baseline. Only diff matching revisions.
       const previous =
-        typeof current === "object" && current.revision === baseline?.revision
+        current != null && typeof current === "object" && current.revision === baseline?.revision
           ? baseline?.state
           : undefined;
       try {
@@ -130,6 +131,10 @@ export function createChatStorage(
       await promisifyRequest(store.transaction);
     });
     baseline = { revision, state };
+    // Another tab may have updated the fallback while the transaction was open.
+    const source = migrating;
+    migrating = null;
+    if (source !== null && local.getItem(name) === source) local.removeItem(name);
   }
 
   // Coalesce only complete snapshots. Skipped writes never become the diff baseline.
@@ -153,10 +158,12 @@ export function createChatStorage(
       baseline = undefined;
       const data = await readChat(name);
       const [root, records] = data ?? [undefined, []];
+      const fallback = root == null ? local.getItem(name) : null;
+      migrating = data ? fallback : null;
       const saved: StorageValue<SerializedState> | null =
-        typeof root === "object"
+        root != null && typeof root === "object"
           ? { version: root.version, state: assemble(root, records) }
-          : JSON.parse(root ?? local.getItem(name) ?? "null");
+          : JSON.parse(root ?? fallback ?? "null");
       const target = data ? "indexedDB" : "localStorage";
       if (!saved || (typeof saved.version === "number" && saved.version !== version)) {
         // Zustand passes old snapshots directly to the migration hook.
@@ -164,7 +171,7 @@ export function createChatStorage(
         return saved as Value | null;
       }
       const state = { ...saved.state, sessions: saved.state.sessions.map(restore) };
-      if (typeof root === "object") baseline = { revision: root.revision, state };
+      if (root != null && typeof root === "object") baseline = { revision: root.revision, state };
       backend = target;
       return { state, version };
     },
@@ -185,8 +192,9 @@ export function createChatStorage(
       pending = undefined;
       if (active) await active;
       baseline = undefined;
+      migrating = null;
       local.removeItem(name);
-      if (backend === "localStorage") return;
+      if (typeof indexedDB === "undefined") return;
       await withChatStore("readwrite", (store) => {
         store.delete(name);
         store.delete(rows(name));

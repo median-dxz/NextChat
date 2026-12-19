@@ -825,7 +825,11 @@ export const useChatStore = createPersistStore(
       },
 
       async clearAllData() {
-        await chatStorage.removeItem(StoreKey.Chat);
+        try {
+          await chatStorage.removeItem(StoreKey.Chat);
+        } catch (error) {
+          console.warn("Chat removal failed, retrying with full storage clear", error);
+        }
         await indexedDBStorage.clear();
         localStorage.clear();
         location.reload();

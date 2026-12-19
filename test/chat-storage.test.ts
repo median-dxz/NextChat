@@ -139,3 +139,30 @@ test("does not replace a broken snapshot with default data on a failed read", as
   await save();
   expect(await get(name)).toEqual(root);
 });
+
+test("a null root migrates the fallback only after a successful commit", async () => {
+  const legacy = await get<string>(name);
+  localStorage.setItem(name, legacy!);
+  await set(name, null);
+  expect((await storage.getItem(name))!.state.sessions).toHaveLength(2);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+    throw new Error("quota");
+  });
+  await save();
+  expect(localStorage.getItem(name)).toBe(legacy);
+  await save();
+  expect(localStorage.getItem(name)).toBeNull();
+  expect((await reload()).sessions).toHaveLength(2);
+});
+
+test("removal before hydration works without IndexedDB", async () => {
+  localStorage.setItem(name, "legacy");
+  vi.stubGlobal("indexedDB", undefined);
+  try {
+    await createStorage().removeItem(name);
+    expect(localStorage.getItem(name)).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
