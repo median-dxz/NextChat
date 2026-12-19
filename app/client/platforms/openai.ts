@@ -32,7 +32,7 @@ import { fetch } from "@/app/utils/stream";
 import Locale from "../../locales";
 import type { ChatOptions, LLMModel, LLMUsage, MultimodalContent, SpeechOptions } from "../api";
 import { LLMApi } from "../llm-api";
-import { reasoningParams } from "../reasoning";
+import { chatParameters } from "../chat-parameters";
 
 export interface OpenAIListModelResponse {
   object: string;
@@ -50,10 +50,10 @@ export interface RequestPayload {
   }[];
   stream?: boolean;
   model: string;
-  temperature: number;
-  presence_penalty: number;
-  frequency_penalty: number;
-  top_p: number;
+  temperature?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  top_p?: number;
   max_tokens?: number;
   max_completion_tokens?: number;
 }
@@ -202,21 +202,11 @@ export class ChatGPTApi extends LLMApi {
         if (!(isO1OrO3 && role === "system")) messages.push({ role, content });
       }
 
-      const reasoning = reasoningParams(this.providerName, options);
-      const useDefaults =
-        isO1OrO3 ||
-        (isGpt5 && !!reasoning.reasoning_effort && reasoning.reasoning_effort !== "none");
-
-      // O1 not support image, tools (plugin in ChatGPTNextWeb) and system, stream, logprobs, temperature, top_p, n, presence_penalty, frequency_penalty yet.
       const chatRequestPayload: RequestPayload = {
-        ...reasoning,
+        ...chatParameters(this.providerName, modelConfig, { isO1OrO3, isGpt5 }),
         messages,
         stream: options.config.stream,
         model: modelConfig.model,
-        temperature: !isO1OrO3 && !isGpt5 ? modelConfig.temperature : 1,
-        presence_penalty: !useDefaults ? modelConfig.presence_penalty : 0,
-        frequency_penalty: !useDefaults ? modelConfig.frequency_penalty : 0,
-        top_p: !useDefaults ? modelConfig.top_p : 1,
         // max_tokens: Math.max(modelConfig.max_tokens, 1024),
         // Please do not ask me why not send max_tokens, no reason, this param is just shit, I dont want to explain anymore.
       };

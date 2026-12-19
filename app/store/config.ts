@@ -119,7 +119,7 @@ export const DEFAULT_CONFIG = {
   },
 };
 
-export type ModelConfig = typeof DEFAULT_CONFIG.modelConfig & Pick<LLMConfig, "reasoningEffort">;
+export type ModelConfig = typeof DEFAULT_CONFIG.modelConfig & Pick<LLMConfig, "chatParameters">;
 export type ChatConfig = typeof DEFAULT_CONFIG & { modelConfig: ModelConfig };
 export type TTSConfig = ChatConfig["ttsConfig"];
 export type RealtimeConfig = ChatConfig["realtimeConfig"];

@@ -1,7 +1,7 @@
 import type { Conversation } from "@/app/utils/conversation";
 
 import { ServiceProvider, type ServiceProviderName } from "../constant";
-import type { ReasoningEffort } from "./reasoning";
+import type { ChatParameters } from "./chat-parameters";
 import type { ModelType } from "../store/config";
 import { ChatGPTApi, DalleRequestPayload } from "./platforms/openai";
 import { GeminiProApi } from "./platforms/google";
@@ -34,7 +34,7 @@ export interface MultimodalContentForAlibaba {
 }
 
 export interface LLMConfig {
-  reasoningEffort?: ReasoningEffort;
+  chatParameters?: ChatParameters;
   model: string;
   temperature: number;
   top_p: number;

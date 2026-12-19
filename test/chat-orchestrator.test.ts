@@ -115,9 +115,14 @@ describe("chat orchestrator", () => {
   test("separates start from completion and records reasoning duration", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-16T12:00:00Z"));
+    const chatParameters = {
+      providerName: "OpenAI",
+      model: "target-model",
+      reasoningEffort: "high",
+    } as const;
     const session = chatSession(undefined, {
       id: "reasoning",
-      modelConfig: { model: "target-model" as ModelType, reasoningEffort: "high" },
+      modelConfig: { model: "target-model" as ModelType, chatParameters },
       pluginIds: ["target-plugin"],
     });
     const { orchestrator, provider, repository, dispatch } = createHarness(session);
@@ -128,7 +133,7 @@ describe("chat orchestrator", () => {
       content: "question",
     });
     expect(provider.requests[0]).toMatchObject({
-      config: { model: "target-model", reasoningEffort: "high" },
+      config: { model: "target-model", chatParameters },
       tools: { definitions: [{ function: { name: "target-tool" } }] },
     });
     expect(provider.requests[0]).not.toHaveProperty("pluginIds");
