@@ -412,7 +412,8 @@ export function streamWithThink(
 
   const finish = () => {
     if (!finished) {
-      if (!running && runTools.length > 0) {
+      if (!running && runTools.length > 0 && !controller.signal.aborted) {
+        drainParser();
         const toolCallMessage = {
           role: "assistant",
           tool_calls: [...runTools],
@@ -464,7 +465,7 @@ export function streamWithThink(
         ).then((toolCallResult) => {
           processToolMessage(requestPayload, toolCallMessage, toolCallResult);
           setTimeout(() => {
-            // call again
+            if (controller.signal.aborted) return;
             console.debug("[ChatAPI] restart");
             running = false;
             chatApi(chatPath, headers, requestPayload, tools); // call fetchEventSource

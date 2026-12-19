@@ -213,6 +213,20 @@ describe("streamWithThink reasoning lifecycle", () => {
     expect(options.onError).not.toHaveBeenCalled();
   });
 
+  test("publishes the buffered tail before a tool can be cancelled", async () => {
+    const lookup = vi.fn(() => new Promise(() => {}));
+    const { handler, options, controller } = await startStream({ funcs: { lookup } });
+    vi.useFakeTimers();
+    const tool = { id: "id", function: { name: "lookup", arguments: "{}" } };
+    handler.onmessage({ data: JSON.stringify({ content: "first" }) });
+    handler.onmessage({ data: JSON.stringify({ content: " tail", reasoning: "why" }) });
+    handler.onmessage({ data: JSON.stringify({ tool }) });
+    handler.onmessage({ data: "[DONE]" });
+    expect(lookup).toHaveBeenCalledOnce();
+    controller.abort();
+    expect(options.onUpdate).toHaveBeenLastCalledWith({ content: "first tail", reasoning: "why" });
+  });
+
   test("restarts the stream after completing a tool call", async () => {
     const processToolMessage = createProcessToolMessageMock();
     const tool = {
