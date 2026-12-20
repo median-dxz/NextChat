@@ -21,7 +21,7 @@ import { SideBar } from "./sidebar";
 import { useAppConfig } from "../store/config";
 import { AuthPage } from "./auth";
 import { getClientConfig } from "../config/client";
-import { ClientApi } from "../client/api";
+import { ClientApi, getClientApi } from "../client/api";
 import { useAccessStore } from "../store";
 import clsx from "clsx";
 import { initializeMcpSystem, isMcpEnabled } from "@/app/mcp/actions";
@@ -204,10 +204,13 @@ function Screen() {
 export function useLoadData() {
   const config = useAppConfig();
 
-  const api = new ClientApi(config.modelConfig.providerName);
-
   useEffect(() => {
+    if (config.modelConfig.providerId.startsWith("custom:")) return;
     (async () => {
+      const api: ClientApi = getClientApi({
+        id: config.modelConfig.providerId,
+        name: config.modelConfig.providerName,
+      });
       const models = await api.llm.models();
       config.mergeModels(models);
     })();

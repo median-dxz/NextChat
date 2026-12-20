@@ -30,9 +30,17 @@ export async function handle(req: NextRequest, { params }: { params: { path: str
   );
   // if dalle3 use openai api key
   const baseUrl = req.headers.get("x-base-url");
-  if (baseUrl?.includes("api.openai.com")) {
+  const isCustomProvider = req.headers.get("x-provider-mode") === "custom";
+  if (
+    !isCustomProvider &&
+    baseUrl?.includes("api.openai.com") &&
+    !headers.has("Authorization")
+  ) {
     if (!serverConfig.apiKey) {
-      return NextResponse.json({ error: "OpenAI API key not configured" }, { status: 500 });
+      return NextResponse.json(
+        { error: "OpenAI API key not configured" },
+        { status: 500 },
+      );
     }
     headers.set("Authorization", `Bearer ${serverConfig.apiKey}`);
   }

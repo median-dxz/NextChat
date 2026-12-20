@@ -18,6 +18,7 @@ import {
   isDalle3 as _isDalle3,
   isVisionModel,
 } from "@/app/utils";
+import { applyModelOverrides, collectModelsWithDefaultModel } from "@/app/utils/model";
 import {
   base64Image2Blob,
   preProcessImageContent,
@@ -26,13 +27,15 @@ import {
 } from "@/app/utils/chat";
 import { cloudflareAIGatewayUrl } from "@/app/utils/cloudflare";
 import type { Conversation } from "@/app/utils/conversation";
-import { collectModelsWithDefaultModel } from "@/app/utils/model";
 import { fetch } from "@/app/utils/stream";
 
 import Locale from "../../locales";
 import type { ChatOptions, LLMModel, LLMUsage, MultimodalContent, SpeechOptions } from "../api";
 import { LLMApi } from "../llm-api";
 import { chatParameters } from "../chat-parameters";
+import { getOpenAICompatibleHeaders } from "../api";
+import type { OpenAICompatibleConnection } from "../api";
+import { getOpenAICompatibleRequestPath, joinOpenAICompatibleUrl } from "@/app/utils/custom-provider";
 
 export interface OpenAIListModelResponse {
   object: string;
@@ -68,20 +71,42 @@ export interface DalleRequestPayload {
   style: DalleStyle;
 }
 
-export class ChatGPTApi extends LLMApi {
-  constructor(readonly providerName: "OpenAI" | "Azure" = ServiceProvider.OpenAI) {
-    super();
-  }
+export type CustomProviderRequestErrorCode =
+  "authentication" | "http" | "network" | "response";
 
+export class CustomProviderRequestError extends Error {
+  constructor(
+    public readonly code: CustomProviderRequestErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "CustomProviderRequestError";
+  }
+}
+
+export class ChatGPTApi extends LLMApi {
+  constructor(readonly providerName: "OpenAI" | "Azure" = ServiceProvider.OpenAI, private readonly connection?: OpenAICompatibleConnection) { super(); }
+  getHeaders() { return this.connection ? getOpenAICompatibleHeaders(this.connection) : super.getHeaders(); }
   private disableListModels = true;
 
   path(path: string): string {
+    if (this.connection?.mode === "custom") {
+      if (getClientConfig()?.isApp) {
+        return joinOpenAICompatibleUrl(this.connection.baseUrl, path);
+      }
+      const requestPath = getOpenAICompatibleRequestPath(
+        this.connection.baseUrl,
+        path,
+      );
+      return `/api/proxy/${requestPath}`;
+    }
+
     const accessStore = useAccessStore.getState();
 
-    let baseUrl = "";
+    let baseUrl = this.connection?.baseUrl ?? "";
 
     const isAzure = path.includes("deployments");
-    if (accessStore.useCustomConfig) {
+    if (!this.connection && accessStore.useCustomConfig) {
       if (isAzure && !accessStore.isValidAzure()) {
         throw Error("incomplete azure config, please check it in your settings page");
       }
@@ -252,9 +277,13 @@ export class ChatGPTApi extends LLMApi {
           customModels: accessCustomModels,
           useCustomConfig,
         } = useAccessStore.getState();
-        const models = collectModelsWithDefaultModel(
+        const locallyOverriddenModels = applyModelOverrides(
           configModels,
-          [configCustomModels, accessCustomModels].join(","),
+          configCustomModels,
+        );
+        const models = collectModelsWithDefaultModel(
+          locallyOverriddenModels,
+          accessCustomModels,
           defaultModel,
         );
         const model = models.find(
@@ -395,10 +424,15 @@ export class ChatGPTApi extends LLMApi {
     const endDate = formatDate(new Date(Date.now() + ONE_DAY));
 
     const [used, subs] = await Promise.all([
-      fetch(this.path(`${OpenaiPath.UsagePath}?start_date=${startDate}&end_date=${endDate}`), {
-        method: "GET",
-        headers: this.getHeaders(),
-      }),
+      fetch(
+        this.path(
+          `${OpenaiPath.UsagePath}?start_date=${startDate}&end_date=${endDate}`,
+        ),
+        {
+          method: "GET",
+          headers: this.getHeaders(),
+        },
+      ),
       fetch(this.path(OpenaiPath.SubsPath), {
         method: "GET",
         headers: this.getHeaders(),
@@ -444,38 +478,74 @@ export class ChatGPTApi extends LLMApi {
   }
 
   async models(): Promise<LLMModel[]> {
-    if (this.disableListModels) {
+    if (this.connection?.mode !== "custom") {
       return DEFAULT_MODELS.slice();
     }
 
-    const res = await fetch(this.path(OpenaiPath.ListModelPath), {
-      method: "GET",
-      headers: {
-        ...this.getHeaders(),
-      },
-    });
-
-    const resJson = (await res.json()) as OpenAIListModelResponse;
-    const chatModels = resJson.data?.filter(
-      (m) => m.id.startsWith("gpt-") || m.id.startsWith("chatgpt-"),
-    );
-    console.log("[Models]", chatModels);
-
-    if (!chatModels) {
-      return [];
+    let res: Response;
+    try {
+      res = await fetch(this.path(OpenaiPath.ListModelPath), {
+        method: "GET",
+        headers: this.getHeaders(),
+      });
+    } catch {
+      throw new CustomProviderRequestError(
+        "network",
+        "Unable to fetch models. Check the address, service availability, CORS, and proxy settings.",
+      );
     }
 
-    //由于目前 OpenAI 的 disableListModels 默认为 true，所以当前实际不会运行到这场
-    let seq = 1000; //同 Constant.ts 中的排序保持一致
-    return chatModels.map((m) => ({
-      name: m.id,
+    if (res.status === 401 || res.status === 403) {
+      throw new CustomProviderRequestError(
+        "authentication",
+        "Provider authentication failed",
+      );
+    }
+    if (!res.ok) {
+      throw new CustomProviderRequestError(
+        "http",
+        `Unable to fetch models (HTTP ${res.status})`,
+      );
+    }
+
+    let response: unknown;
+    try {
+      response = await res.json();
+    } catch {
+      throw new CustomProviderRequestError(
+        "response",
+        "Incompatible model list response",
+      );
+    }
+    const data = (response as { data?: unknown })?.data;
+    if (
+      !Array.isArray(data) ||
+      !data.every(
+        (item) =>
+          typeof (item as { id?: unknown })?.id === "string" &&
+          (item as { id: string }).id.trim().length > 0,
+      )
+    ) {
+      throw new CustomProviderRequestError(
+        "response",
+        "Incompatible model list response",
+      );
+    }
+
+    const modelIds = Array.from(
+      new Set(data.map((item) => (item as { id: string }).id)),
+    ).sort((a, b) => a.localeCompare(b));
+    console.log("[Models]", modelIds);
+
+    return modelIds.map((model, index) => ({
+      name: model,
       available: true,
-      sorted: seq++,
+      sorted: index,
       provider: {
-        id: "openai",
-        providerName: "OpenAI",
-        providerType: "openai",
-        sorted: 1,
+        id: this.connection!.provider.id,
+        providerName: this.connection!.provider.name,
+        providerType: "custom",
+        sorted: 0,
       },
     }));
   }
