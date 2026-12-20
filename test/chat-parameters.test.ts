@@ -15,11 +15,12 @@ async function request(
   provider: ChatParameters["providerName"],
   model: string,
   chatParameters?: ChatParameters,
+  providerId = provider.toLowerCase(),
 ) {
   const send = vi.spyOn(stream, "streamWithThink").mockImplementation(() => {});
   await new ClientApi(provider).llm.chat({
     messages,
-    config: { ...TEST_MODEL_CONFIG, ...sampling, model, stream: true, chatParameters },
+    config: { ...TEST_MODEL_CONFIG, ...sampling, providerId, model, stream: true, chatParameters },
     onFinish() {},
   });
   return JSON.parse(JSON.stringify(send.mock.calls.at(-1)![1]));
@@ -67,7 +68,11 @@ test("protocol follows the provider and overrides do not leak across switches", 
   const off = await request("DeepSeek", model, { ...params, reasoningEffort: "none" });
   expect(off.thinking).toEqual({ type: "disabled" });
   expect(off).not.toHaveProperty("reasoning_effort");
-  const relay = await request("OpenAI", model, { ...params, providerName: "OpenAI" });
+  const custom = { ...params, providerName: "OpenAI" as const, providerId: "custom:A" };
+  const relay = await request("OpenAI", model, custom, "custom:A");
+  const other = await request("OpenAI", model, custom, "custom:B");
+  expect(other).not.toHaveProperty("reasoning_effort");
+  expect(other.temperature).toBe(sampling.temperature);
   expect(relay.reasoning_effort).toBe("max");
   expect(relay).not.toHaveProperty("thinking");
   for (const payload of [
