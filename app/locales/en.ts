@@ -573,6 +573,75 @@ const en = {
       },
     },
 
+    ProviderModelManager: {
+      Title: "Providers and models",
+      Summary: (providers: number, models: number) =>
+        `${providers} enabled Providers · ${models} selectable models`,
+      Manage: "Manage",
+      ProviderNavigation: "Providers",
+      BuiltIn: "Built-in",
+      Custom: "Custom",
+      Disabled: "Disabled",
+      AddProvider: "Add Provider",
+      NewProvider: "New Provider",
+      BuiltInDescription:
+        "Choose which built-in models are available and set optional display aliases.",
+      CustomDescription:
+        "Connect an OpenAI-compatible service and manage its model catalog.",
+      DefaultAvailable: "Enable models by default",
+      Search: "Search models",
+      NoModels: "No matching models",
+      ModelId: "Model ID",
+      Alias: "Display alias",
+      Enabled: "Enabled",
+      AddModel: "Add model",
+      Remove: "Remove",
+      Manual: "Manual",
+      Remote: "Remote",
+      ServerControlled: "Server controlled",
+      ProfileName: "Provider name",
+      BaseUrl: "Base URL",
+      ApiKey: "API Key (optional)",
+      FetchModels: "Fetch models",
+      Fetching: "Fetching…",
+      LastFetched: "Last successful refresh",
+      NeverFetched: "Not refreshed yet",
+      DeleteProvider: "Delete Provider",
+      DeleteTitle: "Delete this Provider?",
+      DeleteDescription:
+        "Historical conversations will keep this Provider reference and will not be reassigned automatically.",
+      Save: "Save changes",
+      Cancel: "Cancel",
+      NameRequiredError: "Provider name is required.",
+      NameUniqueError: "Provider names must be unique, ignoring case.",
+      BaseUrlError: "Enter a valid HTTP(S) Base URL.",
+      ModelsError: "Model IDs must be non-empty and unique in this Provider.",
+      ModelRequiredError: "Enter a model ID.",
+      DuplicateModelError: "This model already exists in the Provider.",
+      FetchErrorAuthentication:
+        "Authentication failed. Check the API Key and try again.",
+      FetchErrorHttp: "The model service returned an HTTP error",
+      FetchErrorNetwork:
+        "Could not reach the model service. Check the address, service availability, CORS, and proxy settings.",
+      FetchErrorResponse: "Incompatible model list response.",
+    },
+
+    ModelSelector: {
+      Parameters:"Chat parameters", Effort:"Reasoning effort",Default:"Default",Send:"Send",Omit:"Omit",
+      Title: "Choose a model",
+      Search: "Search models",
+      SearchPlaceholder: "Search model ID, display name, or Provider",
+      NoResults: "No matching available models",
+      Current: "Current",
+      CurrentUnavailable:
+        "The current configuration is unavailable. Choose another model to replace it.",
+      ModelUnavailable: "The current model is disabled.",
+      ProviderDisabled: "The Provider is disabled.",
+      ProviderMissing: "The Provider no longer exists.",
+      ResultPosition: (current: number, total: number) =>
+        `Result ${current} of ${total}`,
+    },
+
     Model: "Model",
     AutomaticModel: "Automatic",
     CompressModel: {
