@@ -1,145 +1,303 @@
-import { DEFAULT_MODELS, isServiceProviderName, ServiceProvider } from "../constant";
-import { LLMModel } from "../client/api";
-import type { ModelConfig } from "../store/config";
-
-/** Preserve the old OpenAI routing for persisted custom provider names. */
-export function normalizePersistedModelConfig(config: ModelConfig): ModelConfig {
-  const normalized = { ...config };
-  if (!isServiceProviderName(normalized.providerName)) {
-    normalized.providerName = ServiceProvider.OpenAI;
-  }
-  for (const key of ["compressProviderName", "memoryProviderName", "titleProviderName"] as const) {
-    const provider = normalized[key];
-    if (provider && !isServiceProviderName(provider)) {
-      normalized[key] = ServiceProvider.OpenAI;
-    }
-  }
-  return normalized;
-}
+import type { LLMModel, LLMModelProvider } from "../client/api";
+import { sameModel, type ModelKey } from "./model-list";
+import { DEFAULT_MODELS, ServiceProvider } from "../constant";
+import type { ModelOverride, ModelOverrideConfig, ModelReference } from "../types/model";
 
 const CustomSeq = {
-  val: -1000, //To ensure the custom model located at front, start from -1000, refer to constant.ts
+  val: -1000,
   cache: new Map<string, number>(),
   next: (id: string) => {
     if (CustomSeq.cache.has(id)) {
       return CustomSeq.cache.get(id) as number;
-    } else {
-      let seq = CustomSeq.val++;
-      CustomSeq.cache.set(id, seq);
-      return seq;
     }
+    const seq = CustomSeq.val++;
+    CustomSeq.cache.set(id, seq);
+    return seq;
   },
 };
 
-const customProvider = (providerName: string) => ({
-  id: providerName.toLowerCase(),
-  providerName: providerName,
-  providerType: "custom",
-  sorted: CustomSeq.next(providerName),
+const BUILTIN_PROVIDERS = new Map<string, LLMModelProvider>();
+const BUILTIN_PROVIDER_IDS = new Map<string, string>();
+
+DEFAULT_MODELS.forEach((model) => {
+  const provider = model.provider as LLMModelProvider;
+  BUILTIN_PROVIDERS.set(provider.id, provider);
+  BUILTIN_PROVIDER_IDS.set(provider.id.toLowerCase(), provider.id);
+  BUILTIN_PROVIDER_IDS.set(provider.providerName.toLowerCase(), provider.id);
 });
 
-/**
- * Sorts an array of models based on specified rules.
- *
- * First, sorted by provider; if the same, sorted by model
- */
-const sortModelTable = (models: ReturnType<typeof collectModels>) =>
+function customProvider(providerId: string, providerName: string) {
+  return {
+    id: providerId,
+    providerName,
+    providerType: "custom",
+    sorted: CustomSeq.next(providerId),
+  };
+}
+
+function getProvider(providerId: string, providerName: string) {
+  return (
+    BUILTIN_PROVIDERS.get(providerId) ?? customProvider(providerId, providerName || providerId)
+  );
+}
+
+type ModelTableEntry = LLMModel & {
+  displayName: string;
+  isDefault?: boolean;
+  serverControlled?: boolean;
+};
+
+const sortModelTable = (models: ModelTableEntry[]) =>
   models.sort((a, b) => {
-    if (a.provider && b.provider) {
-      let cmp = a.provider.sorted - b.provider.sorted;
-      return cmp === 0 ? a.sorted - b.sorted : cmp;
-    } else {
-      return a.sorted - b.sorted;
-    }
+    const providerOrder = a.provider.sorted - b.provider.sorted;
+    return providerOrder === 0 ? a.sorted - b.sorted : providerOrder;
   });
 
 /**
- * get model name and provider from a formatted string,
- * e.g. `gpt-4@OpenAi` or `claude-3-5-sonnet@20240620@Google`
- * @param modelWithProvider model name with provider separated by last `@` char,
- * @returns [model, provider] tuple, if no `@` char found, provider is undefined
+ * Splits a legacy model/provider value at its final `@` character.
  */
 export function getModelProvider(modelWithProvider: string): [string, string?] {
   const [model, provider] = modelWithProvider.split(/@(?!.*@)/);
   return [model, provider];
 }
 
-export function collectModelTable(models: readonly LLMModel[], customModels: string) {
-  const modelTable: Record<
-    string,
-    {
-      available: boolean;
-      name: string;
-      displayName: string;
-      sorted: number;
-      provider: LLMModel["provider"];
-      isDefault?: boolean;
-    }
-  > = {};
+export function resolveLegacyProviderId(providerName: string): string {
+  if (providerName.startsWith("custom:")) return providerName;
+  const normalizedName = providerName.trim().toLowerCase();
+  if (!normalizedName) return "";
+  return BUILTIN_PROVIDER_IDS.get(normalizedName) ?? normalizedName;
+}
 
-  // default models
-  models.forEach((m) => {
-    // using <modelName>@<providerId> as fullName
-    modelTable[`${m.name}@${m?.provider?.id}`] = {
-      ...m,
-      displayName: m.name, // 'provider' is copied over if it exists
-    };
-  });
+export function normalizeModelReference(
+  model: string,
+  providerId = "",
+  providerName = "",
+): ModelReference {
+  if (!model) {
+    return { model: "", providerId: "", providerName: "" };
+  }
 
-  // server custom models
-  customModels
+  const id = providerId || BUILTIN_PROVIDER_IDS.get(providerName.trim().toLowerCase()) || "openai";
+  const name = providerId
+    ? providerName || BUILTIN_PROVIDERS.get(id)?.providerName || id
+    : BUILTIN_PROVIDERS.get(id)?.providerName || id;
+  return { model, providerId: id, providerName: name };
+}
+
+export function toModelReference(model: Pick<LLMModel, "name" | "provider">): ModelReference {
+  return {
+    model: model.name,
+    providerId: model.provider.id,
+    providerName: model.provider.providerName,
+  };
+}
+
+export function modelKey(reference: Pick<ModelReference, "model" | "providerId">): ModelKey {
+  return [reference.providerId, reference.model];
+}
+function catalogKey(model: LLMModel): ModelKey {
+  return [
+    model.provider.id,
+    model.provider.id === "bytedance" && model.displayName ? model.displayName : model.name,
+  ];
+}
+
+type ModelConfigReferences = {
+  model?: string;
+  providerId?: string;
+  providerName?: string;
+  compressModel?: string;
+  compressProviderId?: string;
+  compressProviderName?: string;
+  memoryModel?: string;
+  memoryProviderId?: string;
+  memoryProviderName?: string;
+  titleModel?: string;
+  titleProviderId?: string;
+  titleProviderName?: string;
+};
+
+export function normalizeModelConfigReferences<T extends ModelConfigReferences>(
+  modelConfig: T,
+): T & {
+  model: string;
+  providerId: string;
+  providerName: string;
+  compressModel: string;
+  compressProviderId: string;
+  compressProviderName: string;
+  memoryModel: string;
+  memoryProviderId: string;
+  memoryProviderName: string;
+  titleModel: string;
+  titleProviderId: string;
+  titleProviderName: string;
+} {
+  const main = normalizeModelReference(
+    modelConfig.model ?? "",
+    modelConfig.providerId,
+    modelConfig.providerName ?? "",
+  );
+  const compress = normalizeModelReference(
+    modelConfig.compressModel ?? "",
+    modelConfig.compressProviderId,
+    modelConfig.compressProviderName ?? "",
+  );
+  const memory = normalizeModelReference(
+    modelConfig.memoryModel ?? "",
+    modelConfig.memoryProviderId,
+    modelConfig.memoryProviderName ?? "",
+  );
+  const title = normalizeModelReference(
+    modelConfig.titleModel ?? "",
+    modelConfig.titleProviderId,
+    modelConfig.titleProviderName ?? "",
+  );
+
+  return {
+    ...modelConfig,
+    model: main.model,
+    providerId: main.providerId,
+    providerName: main.providerName,
+    compressModel: compress.model,
+    compressProviderId: compress.providerId,
+    compressProviderName: compress.providerName,
+    memoryModel: memory.model,
+    memoryProviderId: memory.providerId,
+    memoryProviderName: memory.providerName,
+    titleModel: title.model,
+    titleProviderId: title.providerId,
+    titleProviderName: title.providerName,
+  };
+}
+
+function hasAllRule(value: string) {
+  return value.split(",").some((item) => /^[+-]?all(?:=|$)/.test(item.trim()));
+}
+
+export function parseCustomModelConfig(value: string): ModelOverrideConfig {
+  let defaultAvailable = true;
+  const overrides: ModelOverride[] = [];
+
+  value
     .split(",")
-    .filter((v) => !!v && v.length > 0)
-    .forEach((m) => {
-      const available = !m.startsWith("-");
-      const nameConfig = m.startsWith("+") || m.startsWith("-") ? m.slice(1) : m;
-      let [name, displayName] = nameConfig.split("=");
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .forEach((item) => {
+      const available = !item.startsWith("-");
+      const unsigned = item.startsWith("+") || item.startsWith("-") ? item.slice(1) : item;
+      const aliasSeparator = unsigned.indexOf("=");
+      const qualifiedModel = aliasSeparator === -1 ? unsigned : unsigned.slice(0, aliasSeparator);
+      const displayName = aliasSeparator === -1 ? undefined : unsigned.slice(aliasSeparator + 1);
+      const [model, legacyProviderName] = getModelProvider(qualifiedModel);
 
-      // enable or disable all models
-      if (name === "all") {
-        Object.values(modelTable).forEach((model) => (model.available = available));
-      } else {
-        // 1. find model by name, and set available value
-        const [customModelName, customProviderName] = getModelProvider(name);
-        let count = 0;
-        for (const fullName in modelTable) {
-          const [modelName, providerName] = getModelProvider(fullName);
-          if (
-            customModelName == modelName &&
-            (customProviderName === undefined || customProviderName === providerName)
-          ) {
-            count += 1;
-            modelTable[fullName]["available"] = available;
-            // swap name and displayName for bytedance
-            if (providerName === "bytedance") {
-              [name, displayName] = [displayName, modelName];
-              modelTable[fullName]["name"] = name;
-            }
-            if (displayName) {
-              modelTable[fullName]["displayName"] = displayName;
-            }
-          }
-        }
-        // 2. if model not exists, create new model with available value
-        if (count === 0) {
-          let [customModelName, customProviderName] = getModelProvider(name);
-          const provider = customProvider(customProviderName || ServiceProvider.OpenAI);
-          // swap name and displayName for bytedance
-          if (displayName && provider.providerName == "ByteDance") {
-            [customModelName, displayName] = [displayName, customModelName];
-          }
-          modelTable[`${customModelName}@${provider?.id}`] = {
-            name: customModelName,
-            displayName: displayName || customModelName,
-            available,
-            provider, // Use optional chaining
-            sorted: CustomSeq.next(`${customModelName}@${provider?.id}`),
-          };
+      if (model === "all") {
+        defaultAvailable = available;
+        overrides.forEach((override) => {
+          delete override.available;
+        });
+        return;
+      }
+
+      if (!model) return;
+      const providerId = legacyProviderName
+        ? resolveLegacyProviderId(legacyProviderName)
+        : undefined;
+      const index = overrides.findIndex(
+        (item) => item.model === model && item.providerId === providerId,
+      );
+      const existing = overrides[index];
+      const override: ModelOverride = {
+        ...existing,
+        model,
+        providerId,
+        providerName: legacyProviderName ?? existing?.providerName,
+        available,
+      };
+      if (displayName !== undefined) override.displayName = displayName;
+
+      if (index >= 0) overrides.splice(index, 1);
+      overrides.push(override);
+    });
+
+  return { defaultAvailable, models: overrides };
+}
+
+function applyModelOverridesToTable(
+  models: readonly LLMModel[],
+  config: ModelOverrideConfig,
+  applyDefaultAvailable: boolean,
+  server = false,
+) {
+  const modelTable: ModelTableEntry[] = models.map((model) => ({
+    ...model,
+    available: applyDefaultAvailable ? config.defaultAvailable : model.available,
+    serverControlled: server && applyDefaultAvailable,
+    displayName: model.displayName ?? model.name,
+  }));
+
+  config.models.forEach((override) => {
+    const providerId =
+      override.providerId ||
+      (override.providerName ? resolveLegacyProviderId(override.providerName) : undefined);
+    let count = 0;
+
+    modelTable.forEach((entry) => {
+      const [entryProviderId, modelName] = catalogKey(entry);
+      if (
+        modelName !== override.model ||
+        (providerId !== undefined && providerId !== entryProviderId)
+      ) {
+        return;
+      }
+
+      count += 1;
+      if (override.available !== undefined) {
+        entry.available = override.available;
+        entry.serverControlled = server;
+      }
+      if (override.displayName !== undefined) {
+        if (entryProviderId === "bytedance") {
+          entry.name = override.displayName;
+          entry.displayName = modelName;
+        } else {
+          entry.displayName = override.displayName;
         }
       }
     });
 
+    if (count > 0) return;
+
+    const newProviderId = providerId || "openai";
+    const providerName =
+      override.providerName || BUILTIN_PROVIDERS.get(newProviderId)?.providerName || override.model;
+    const provider = getProvider(newProviderId, providerName);
+    let modelName = override.model;
+    let displayName = override.displayName ?? override.model;
+    if (provider.id === "bytedance" && override.displayName !== undefined) {
+      modelName = override.displayName;
+      displayName = override.model;
+    }
+    modelTable.push({
+      name: modelName,
+      displayName,
+      available: override.available ?? config.defaultAvailable,
+      serverControlled: server,
+      provider: { ...provider },
+      sorted: modelTable.length - 1000,
+    });
+  });
+
   return modelTable;
+}
+
+export function applyModelOverrides(models: readonly LLMModel[], overrides: ModelOverrideConfig) {
+  return applyModelOverridesToTable(models, overrides, true);
+}
+
+export function collectModelTable(models: readonly LLMModel[], customModels: string) {
+  const overrides = parseCustomModelConfig(customModels);
+  return applyModelOverridesToTable(models, overrides, hasAllRule(customModels), true);
 }
 
 export function collectModelTableWithDefaultModel(
@@ -147,34 +305,23 @@ export function collectModelTableWithDefaultModel(
   customModels: string,
   defaultModel: string,
 ) {
-  let modelTable = collectModelTable(models, customModels);
-  if (defaultModel && defaultModel !== "") {
-    if (defaultModel.includes("@")) {
-      if (defaultModel in modelTable) {
-        modelTable[defaultModel].isDefault = true;
-      }
-    } else {
-      for (const key of Object.keys(modelTable)) {
-        if (modelTable[key].available && getModelProvider(key)[0] == defaultModel) {
-          modelTable[key].isDefault = true;
-          break;
-        }
-      }
-    }
-  }
+  const modelTable = collectModelTable(models, customModels);
+  if (!defaultModel) return modelTable;
+
+  const [name, provider] = getModelProvider(defaultModel);
+  const selected = modelTable.find(
+    (m) =>
+      m.available &&
+      (provider
+        ? sameModel(catalogKey(m), [resolveLegacyProviderId(provider), name])
+        : catalogKey(m)[1] === name),
+  );
+  if (selected) selected.isDefault = true;
   return modelTable;
 }
 
-/**
- * Generate full model table.
- */
 export function collectModels(models: readonly LLMModel[], customModels: string) {
-  const modelTable = collectModelTable(models, customModels);
-  let allModels = Object.values(modelTable);
-
-  allModels = sortModelTable(allModels);
-
-  return allModels;
+  return sortModelTable(collectModelTable(models, customModels));
 }
 
 export function collectModelsWithDefaultModel(
@@ -182,12 +329,7 @@ export function collectModelsWithDefaultModel(
   customModels: string,
   defaultModel: string,
 ) {
-  const modelTable = collectModelTableWithDefaultModel(models, customModels, defaultModel);
-  let allModels = Object.values(modelTable);
-
-  allModels = sortModelTable(allModels);
-
-  return allModels;
+  return sortModelTable(collectModelTableWithDefaultModel(models, customModels, defaultModel));
 }
 
 export function isModelAvailableInServer(
@@ -195,17 +337,13 @@ export function isModelAvailableInServer(
   modelName: string,
   providerName: string,
 ) {
-  const fullName = `${modelName}@${providerName}`;
-  const modelTable = collectModelTable(DEFAULT_MODELS, customModels);
-  return modelTable[fullName]?.available === false;
+  return (
+    collectModelTable(DEFAULT_MODELS, customModels).find((m) =>
+      sameModel(catalogKey(m), [resolveLegacyProviderId(providerName), modelName]),
+    )?.available === false
+  );
 }
 
-/**
- * Check if the model name is a GPT-4 related model
- *
- * @param modelName The name of the model to check
- * @returns True if the model is a GPT-4 related model (excluding gpt-4o-mini)
- */
 export function isGPT4Model(modelName: string): boolean {
   return (
     (modelName.startsWith("gpt-4") ||
@@ -215,35 +353,27 @@ export function isGPT4Model(modelName: string): boolean {
   );
 }
 
-/**
- * Checks if a model is not available on any of the specified providers in the server.
- *
- * @param {string} customModels - A string of custom models, comma-separated.
- * @param {string} modelName - The name of the model to check.
- * @param {string|string[]} providerNames - A string or array of provider names to check against.
- *
- * @returns {boolean} True if the model is not available on any of the specified providers, false otherwise.
- */
 export function isModelNotavailableInServer(
   customModels: string,
   modelName: string,
   providerNames: string | string[],
 ): boolean {
-  // Check DISABLE_GPT4 environment variable
   if (process.env.DISABLE_GPT4 === "1" && isGPT4Model(modelName.toLowerCase())) {
     return true;
   }
 
   const modelTable = collectModelTable(DEFAULT_MODELS, customModels);
-
   const providerNamesArray = Array.isArray(providerNames) ? providerNames : [providerNames];
+
   for (const providerName of providerNamesArray) {
-    // if model provider is bytedance, use model config name to check if not avaliable
     if (providerName === ServiceProvider.ByteDance) {
-      return !Object.values(modelTable).filter((v) => v.name === modelName)?.[0]?.available;
+      return !modelTable.some(
+        (m) => m.provider.id === "bytedance" && m.name === modelName && m.available,
+      );
     }
-    const fullName = `${modelName}@${providerName.toLowerCase()}`;
-    if (modelTable?.[fullName]?.available === true) return false;
+    const providerId = resolveLegacyProviderId(providerName);
+    if (modelTable.some((m) => sameModel(catalogKey(m), [providerId, modelName]) && m.available))
+      return false;
   }
   return true;
 }

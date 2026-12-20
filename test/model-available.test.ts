@@ -1,4 +1,6 @@
+import {vi,afterEach} from "vitest";
 import { isModelNotavailableInServer } from "../app/utils/model";
+afterEach(()=>vi.unstubAllEnvs());
 
 describe("isModelNotavailableInServer", () => {
   test("test model will return false, which means the model is available", () => {
@@ -26,7 +28,7 @@ describe("isModelNotavailableInServer", () => {
   });
 
   test("should respect DISABLE_GPT4 setting", () => {
-    process.env.DISABLE_GPT4 = "1";
+    vi.stubEnv("DISABLE_GPT4","1");
     const result = isModelNotavailableInServer("", "gpt-4", "OpenAI");
     expect(result).toBe(true);
   });
@@ -69,7 +71,8 @@ describe("isModelNotavailableInServer", () => {
   test("test custom model without setting provider", () => {
     const customModels = "-all,mistral-large";
     const modelName = "mistral-large";
-    const providerNames = modelName;
+    expect(isModelNotavailableInServer(customModels,modelName,modelName)).toBe(true);
+    const providerNames = "OpenAI";
     const result = isModelNotavailableInServer(
       customModels,
       modelName,

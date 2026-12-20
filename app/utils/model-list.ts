@@ -1,23 +1,18 @@
 import type { LLMModel } from "../client/api";
 
-export function getModelKey(model: Pick<LLMModel, "name" | "provider">) {
-  const providerId = model.provider?.id ?? model.provider?.providerName ?? "unknown";
-  return `${model.name}@${providerId}`;
+export type ModelKey = readonly [providerId: string, modelId: string];
+
+export function sameModel([p, m]: ModelKey, [otherProvider, otherModel]: ModelKey) {
+  return p === otherProvider && m === otherModel;
 }
 
-export function mergeModelLists(
-  baseModels: readonly LLMModel[],
-  overrideModels: readonly LLMModel[],
-) {
-  const modelMap = new Map<string, LLMModel>();
-
-  baseModels.forEach((model) => {
-    modelMap.set(getModelKey(model), model);
-  });
-
-  overrideModels.forEach((model) => {
-    modelMap.set(getModelKey(model), model);
-  });
-
-  return Array.from(modelMap.values());
+export function mergeModelLists(base: readonly LLMModel[], overrides: readonly LLMModel[]) {
+  const providers = new Map<string, Map<string, LLMModel>>();
+  for (const model of [...base, ...overrides]) {
+    const id = model.provider.id;
+    const models = providers.get(id) ?? new Map<string, LLMModel>();
+    models.set(model.name, model);
+    providers.set(id, models);
+  }
+  return Array.from(providers.values()).flatMap((models) => Array.from(models.values()));
 }
