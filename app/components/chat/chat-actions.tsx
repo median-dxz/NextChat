@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import BrainIcon from "../../icons/brain.svg";
 import SettingsIcon from "../../icons/chat-settings.svg";
 import ImageIcon from "../../icons/image.svg";
@@ -15,7 +15,7 @@ import RobotIcon from "../../icons/robot.svg";
 import ShortcutkeyIcon from "../../icons/shortcutkey.svg";
 import SizeIcon from "../../icons/size.svg";
 import McpToolIcon from "../../icons/tool.svg";
-import { ModelType, useAppConfig, useChatStore, usePluginStore } from "../../store";
+import { useAppConfig, useChatStore, usePluginStore } from "../../store";
 import {
   getModelSizes,
   isDalle3,
@@ -34,8 +34,7 @@ import { useAllModels } from "../../utils/hooks";
 import { Selector, showToast } from "../ui-lib";
 import { getAvailableClientsCount, isMcpEnabled } from "@/app/mcp/actions";
 import clsx from "clsx";
-import { getModelProvider } from "../../utils/model";
-import { useEnsureAvailableModel } from "./chat-model-hooks";
+import { ModelSelectorDialog } from "../model-selector";
 
 const MCPAction = () => {
   const navigate = useNavigate();
@@ -209,24 +208,8 @@ export function ChatActions(props: {
   // switch model
   const currentModel = session.mask.modelConfig.model;
   const currentProviderName = session.mask.modelConfig?.providerName || ServiceProvider.OpenAI;
-  const allModels = useAllModels();
-  const models = useMemo(() => {
-    const filteredModels = allModels.filter((m) => m.available);
-    const defaultModel = filteredModels.find((m) => m.isDefault);
-
-    if (defaultModel) {
-      const arr = [defaultModel, ...filteredModels.filter((m) => m !== defaultModel)];
-      return arr;
-    } else {
-      return filteredModels;
-    }
-  }, [allModels]);
-  const currentModelName = useMemo(() => {
-    const model = models.find(
-      (m) => m.name == currentModel && m?.provider?.providerName == currentProviderName,
-    );
-    return model?.displayName ?? "";
-  }, [models, currentModel, currentProviderName]);
+  const models = useAllModels();
+  const currentModelName = models.find(m=>m.name===currentModel && m.provider.id===session.mask.modelConfig.providerId)?.displayName || currentModel;
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [showPluginSelector, setShowPluginSelector] = useState(false);
   const showUploadImage = isVisionModel(currentModel);
@@ -250,7 +233,6 @@ export function ChatActions(props: {
     }
   }, [showUploadImage, setAttachImages, setUploading]);
 
-  useEnsureAvailableModel(chatStore, config, session, models);
 
   return (
     <div className={styles["chat-input-actions"]}>
@@ -324,29 +306,17 @@ export function ChatActions(props: {
         />
 
         {showModelSelector && (
-          <Selector
-            defaultSelectedValue={`${currentModel}@${currentProviderName}`}
-            items={models.map((m) => ({
-              title: `${m.displayName}${m?.provider?.providerName ? " (" + m?.provider?.providerName + ")" : ""}`,
-              value: `${m.name}@${m?.provider?.providerName}`,
-            }))}
+          <ModelSelectorDialog
+            models={models}
+            value={session.mask.modelConfig}
             onClose={() => setShowModelSelector(false)}
-            onSelection={(s) => {
-              if (s.length === 0) return;
-              const [model, providerName] = getModelProvider(s[0]);
+            onSelect={(reference, selected) => {
+              if (!reference) return;
               chatStore.updateSession(session.id, (draft) => {
-                draft.mask.modelConfig.model = model as ModelType;
-                draft.mask.modelConfig.providerName = providerName as ServiceProvider;
+                Object.assign(draft.mask.modelConfig, reference);
                 draft.mask.syncGlobalConfig = false;
               });
-              if (providerName == "ByteDance") {
-                const selectedModel = models.find(
-                  (m) => m.name == model && m?.provider?.providerName == providerName,
-                );
-                showToast(selectedModel?.displayName ?? "");
-              } else {
-                showToast(model);
-              }
+              showToast(selected?.displayName || reference.model);
             }}
           />
         )}

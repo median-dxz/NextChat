@@ -1,14 +1,14 @@
 import { useState } from "react";
-import { isServiceProviderName, ServiceProvider } from "../../constant";
 import BrainIcon from "../../icons/brain.svg";
 import ConfirmIcon from "../../icons/confirm.svg";
 import LoadingButtonIcon from "../../icons/loading.svg";
 import Locale from "../../locales";
 import { useChatStore } from "../../store";
 import { useAllModels } from "../../utils/hooks";
-import { getModelProvider } from "../../utils/model";
+import { ModelSelectorButton } from "../model-selector";
+import type { ModelReference } from "../../types/model";
 import { IconButton } from "../button";
-import { Modal, Select } from "../ui-lib";
+import { Modal } from "../ui-lib";
 import styles from "./global-memory-modal.module.scss";
 
 export function GlobalMemoryModal(props: { onClose: () => void }) {
@@ -18,8 +18,8 @@ export function GlobalMemoryModal(props: { onClose: () => void }) {
   const [prompt, setPrompt] = useState(session.globalMemory.prompt);
   const [content, setContent] = useState(session.globalMemory.content);
   const [updating, setUpdating] = useState(false);
-  const [updateModel, setUpdateModel] = useState("@");
-  const availableModels = useAllModels().filter((model) => model.available);
+  const [updateModel, setUpdateModel] = useState<ModelReference | null>(null);
+  const models = useAllModels();
 
   const save = () => {
     chatStore.editGlobalMemory(session.id, { enabled, prompt, content });
@@ -28,20 +28,7 @@ export function GlobalMemoryModal(props: { onClose: () => void }) {
     save();
     setUpdating(true);
     try {
-      const [model, providerName] = getModelProvider(updateModel);
-      await chatStore.updateGlobalMemory(
-        session.id,
-        prompt,
-        updateModel === "@"
-          ? undefined
-          : {
-              model,
-              providerName:
-                providerName && isServiceProviderName(providerName)
-                  ? providerName
-                  : ServiceProvider.OpenAI,
-            },
-      );
+      await chatStore.updateGlobalMemory(session.id, prompt, updateModel ?? undefined);
       setContent(useChatStore.getState().currentSession().globalMemory.content);
     } finally {
       setUpdating(false);
@@ -91,24 +78,17 @@ export function GlobalMemoryModal(props: { onClose: () => void }) {
             <span>{Locale.Chat.Graph.Content}</span>
             <textarea rows={6} value={content} onChange={(e) => setContent(e.target.value)} />
           </label>
-          <label className={styles["global-memory-model"]}>
+          <div className={styles["global-memory-model"]}>
             <span>{Locale.Chat.Graph.TemporaryMemoryModel}</span>
-            <Select
+            <ModelSelectorButton
+              models={models}
+              automatic
+              automaticLabel={Locale.Chat.Graph.UseConfiguredMemoryModel}
+              title={Locale.Chat.Graph.TemporaryMemoryModel}
               value={updateModel}
-              aria-label={Locale.Chat.Graph.TemporaryMemoryModel}
-              onChange={(event) => setUpdateModel(event.currentTarget.value)}
-            >
-              <option value="@">{Locale.Chat.Graph.UseConfiguredMemoryModel}</option>
-              {availableModels.map((model) => (
-                <option
-                  key={`${model.name}@${model.provider?.providerName}`}
-                  value={`${model.name}@${model.provider?.providerName}`}
-                >
-                  {model.displayName} ({model.provider?.providerName})
-                </option>
-              ))}
-            </Select>
-          </label>
+              onSelect={setUpdateModel}
+            />
+          </div>
         </div>
       </Modal>
     </div>

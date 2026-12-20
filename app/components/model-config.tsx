@@ -1,135 +1,121 @@
 import { ServiceProvider } from "@/app/constant";
-import { useState, type ComponentProps, type ReactNode } from "react";
-import { flushSync } from "react-dom";
 import { ModalConfigValidator, ModelConfig } from "../store";
 
 import Locale from "../locales";
 import { InputRange } from "./input-range";
-import { ListItem, Select } from "./ui-lib";
+import { ListItem } from "./ui-lib";
 import { useAllModels } from "../utils/hooks";
-import { groupBy } from "lodash-es";
-import styles from "./model-config.module.scss";
-import { getModelProvider } from "../utils/model";
-
-function DeferredModelSelect({
-  models,
-  value,
-  automatic = false,
-  grouped = false,
-  ...props
-}: Omit<ComponentProps<typeof Select>, "children" | "value" | "className"> & {
-  models: ReturnType<typeof useAllModels>;
-  value: string;
-  automatic?: boolean;
-  grouped?: boolean;
-}) {
-  const [ready, setReady] = useState(false);
-  const currentModel = models.find(
-    (model) => `${model.name}@${model.provider.providerName}` === value,
-  );
-
-  function prepareOptions() {
-    if (ready) return;
-    // Native pickers must see the complete list before the event's default action.
-    flushSync(() => setReady(true));
-  }
-
-  function modelLabel(model: (typeof models)[number]) {
-    const name = model.displayName ?? model.name;
-    return grouped ? name : `${name}(${model.provider.providerName})`;
-  }
-
-  function renderOption(model: (typeof models)[number]) {
-    const modelValue = `${model.name}@${model.provider.providerName}`;
-    return (
-      <option value={modelValue} key={modelValue}>
-        {modelLabel(model)}
-      </option>
-    );
-  }
-
-  let options: ReactNode = null;
-  if (ready) {
-    const availableModels = models.filter((model) => model.available);
-    if (grouped) {
-      const groups = groupBy(availableModels, "provider.providerName");
-      options = Object.entries(groups).map(([providerName, providerModels]) => (
-        <optgroup label={providerName} key={providerName}>
-          {providerModels.map(renderOption)}
-        </optgroup>
-      ));
-    } else {
-      options = availableModels.map(renderOption);
-    }
-  }
-
-  return (
-    <Select
-      {...props}
-      className={styles["select-model"]}
-      value={value}
-      onPointerDown={(event) => {
-        if (CSS.supports("selector(:open)") && event.currentTarget.matches(":open")) {
-          event.preventDefault();
-          return;
-        }
-        prepareOptions();
-      }}
-      onFocus={() => setReady(true)}
-      onKeyDown={prepareOptions}
-    >
-      {automatic && <option value="@">{Locale.Settings.AutomaticModel}</option>}
-      {value !== "@" && (!ready || !currentModel?.available) && (
-        <option value={value} disabled={!currentModel?.available}>
-          {currentModel ? modelLabel(currentModel) : value}
-        </option>
-      )}
-      {options}
-    </Select>
-  );
-}
+import { modelKey, normalizeModelReference } from "../utils/model";
+import { ModelSelectorButton } from "./model-selector";
+import { capabilities, selectedParameters, type ChatParameters } from "../client/chat-parameters";
+import styles from "./model-selector.module.scss";
 
 export function ModelConfigList(props: {
   modelConfig: ModelConfig;
   updateConfig: (updater: (config: ModelConfig) => void) => void;
 }) {
   const allModels = useAllModels();
-  const value = `${props.modelConfig.model}@${props.modelConfig?.providerName}`;
-
-  const getModelValue = (model?: string, providerName?: string) =>
-    model ? `${model}@${providerName ?? ""}` : "@";
-
-  const compressModelValue = getModelValue(
-    props.modelConfig.compressModel,
-    props.modelConfig.compressProviderName,
+  const modelReference = normalizeModelReference(
+    props.modelConfig.model,
+    props.modelConfig.providerId,
+    props.modelConfig.providerName,
   );
-  const titleModelValue = getModelValue(
-    props.modelConfig.titleModel,
-    props.modelConfig.titleProviderName,
-  );
-  const memoryModelValue = getModelValue(
-    props.modelConfig.memoryModel,
-    props.modelConfig.memoryProviderName,
-  );
+  const compressModelReference = props.modelConfig.compressModel
+    ? normalizeModelReference(
+        props.modelConfig.compressModel,
+        props.modelConfig.compressProviderId,
+        props.modelConfig.compressProviderName,
+      )
+    : null;
+  const titleModelReference = props.modelConfig.titleModel
+    ? normalizeModelReference(
+        props.modelConfig.titleModel,
+        props.modelConfig.titleProviderId,
+        props.modelConfig.titleProviderName,
+      )
+    : null;
+  const memoryModelReference = props.modelConfig.memoryModel
+    ? normalizeModelReference(
+        props.modelConfig.memoryModel,
+        props.modelConfig.memoryProviderId,
+        props.modelConfig.memoryProviderName,
+      )
+    : null;
 
+  const key = modelKey(modelReference);
+  const caps = capabilities(key);
+  const params = selectedParameters(key, props.modelConfig.chatParameters);
+  const labels = Locale.Settings.ModelSelector;
+  const update = (patch: Partial<ChatParameters>) => {
+    if (!caps) return;
+    props.updateConfig((config) => {
+      config.chatParameters = {
+        ...params,
+        ...patch,
+        providerId: key[0],
+        model: key[1],
+        providerName: caps.protocol,
+      };
+    });
+  };
   return (
     <>
       <ListItem title={Locale.Settings.Model}>
-        <DeferredModelSelect
+        <ModelSelectorButton
           models={allModels}
-          grouped
-          aria-label={Locale.Settings.Model}
-          value={value}
-          align="left"
-          onChange={(e) => {
-            const [model, providerName] = getModelProvider(e.currentTarget.value);
+          value={modelReference}
+          onSelect={(reference) => {
+            if (!reference) return;
             props.updateConfig((config) => {
-              config.model = ModalConfigValidator.model(model);
-              config.providerName = providerName as ServiceProvider;
+              config.model = ModalConfigValidator.model(reference.model);
+              config.providerId = reference.providerId;
+              config.providerName = reference.providerName as ServiceProvider;
             });
           }}
         />
       </ListItem>
+      {caps && (
+        <details className={styles.parameters}>
+          <summary>
+            {labels.Parameters} · {params?.reasoningEffort ?? labels.Default}
+          </summary>
+          {caps.efforts.length > 0 && (
+            <label>
+              {labels.Effort}
+              <select
+                value={params?.reasoningEffort ?? ""}
+                onChange={(e) =>
+                  update({ reasoningEffort: caps.efforts.find((v) => v === e.target.value) })
+                }
+              >
+                <option value="">{labels.Default}</option>
+                {caps.efforts.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {(["temperature", "top_p", "presence_penalty", "frequency_penalty"] as const).map(
+            (field) => (
+              <label key={field}>
+                {field}
+                <select
+                  value={params?.sampling?.[field] ?? ""}
+                  onChange={(e) =>
+                    update({
+                      sampling: { ...params?.sampling, [field]: e.target.value || undefined },
+                    })
+                  }
+                >
+                  <option value="">{labels.Default}</option>
+                  <option value="send">{labels.Send}</option>
+                  <option value="omit">{labels.Omit}</option>
+                </select>
+              </label>
+            ),
+          )}
+        </details>
+      )}
       <ListItem
         title={Locale.Settings.Temperature.Title}
         subTitle={Locale.Settings.Temperature.SubTitle}
@@ -206,7 +192,7 @@ export function ModelConfigList(props: {
         ></input>
       </ListItem>
 
-      {props.modelConfig?.providerName == ServiceProvider.Google ? null : (
+      {props.modelConfig?.providerId === "google" ? null : (
         <>
           <ListItem
             title={Locale.Settings.PresencePenalty.Title}
@@ -331,16 +317,15 @@ export function ModelConfigList(props: {
         title={Locale.Settings.CompressModel.Title}
         subTitle={Locale.Settings.CompressModel.SubTitle}
       >
-        <DeferredModelSelect
+        <ModelSelectorButton
           models={allModels}
+          value={compressModelReference}
           automatic
-          aria-label={Locale.Settings.CompressModel.Title}
-          value={compressModelValue}
-          onChange={(e) => {
-            const [model, providerName] = getModelProvider(e.currentTarget.value);
+          onSelect={(reference) => {
             props.updateConfig((config) => {
-              config.compressModel = ModalConfigValidator.model(model);
-              config.compressProviderName = providerName as ServiceProvider;
+              config.compressModel = ModalConfigValidator.model(reference?.model ?? "");
+              config.compressProviderId = reference?.providerId ?? "";
+              config.compressProviderName = (reference?.providerName ?? "") as ServiceProvider;
             });
           }}
         />
@@ -349,16 +334,15 @@ export function ModelConfigList(props: {
         title={Locale.Settings.MemoryModel.Title}
         subTitle={Locale.Settings.MemoryModel.SubTitle}
       >
-        <DeferredModelSelect
+        <ModelSelectorButton
           models={allModels}
+          value={memoryModelReference}
           automatic
-          aria-label={Locale.Settings.MemoryModel.Title}
-          value={memoryModelValue}
-          onChange={(e) => {
-            const [model, providerName] = getModelProvider(e.currentTarget.value);
+          onSelect={(reference) => {
             props.updateConfig((config) => {
-              config.memoryModel = ModalConfigValidator.model(model);
-              config.memoryProviderName = providerName as ServiceProvider;
+              config.memoryModel = ModalConfigValidator.model(reference?.model ?? "");
+              config.memoryProviderId = reference?.providerId ?? "";
+              config.memoryProviderName = (reference?.providerName ?? "") as ServiceProvider;
             });
           }}
         />
@@ -367,16 +351,15 @@ export function ModelConfigList(props: {
         title={Locale.Settings.TitleModel.Title}
         subTitle={Locale.Settings.TitleModel.SubTitle}
       >
-        <DeferredModelSelect
+        <ModelSelectorButton
           models={allModels}
+          value={titleModelReference}
           automatic
-          aria-label={Locale.Settings.TitleModel.Title}
-          value={titleModelValue}
-          onChange={(e) => {
-            const [model, providerName] = getModelProvider(e.currentTarget.value);
+          onSelect={(reference) => {
             props.updateConfig((config) => {
-              config.titleModel = ModalConfigValidator.model(model);
-              config.titleProviderName = providerName as ServiceProvider;
+              config.titleModel = ModalConfigValidator.model(reference?.model ?? "");
+              config.titleProviderId = reference?.providerId ?? "";
+              config.titleProviderName = (reference?.providerName ?? "") as ServiceProvider;
             });
           }}
         />
