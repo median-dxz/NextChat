@@ -5,6 +5,7 @@ import { createCoverageDigest } from "../../app/utils/conversation/node";
 
 export const TEST_MODEL_CONFIG: ModelConfig = {
   model: "gpt-4o-mini",
+  providerId: "openai",
   providerName: ServiceProvider.OpenAI,
   temperature: 0.5,
   top_p: 1,
@@ -19,10 +20,13 @@ export const TEST_MODEL_CONFIG: ModelConfig = {
   checkpointTargetSegments: 4,
   checkpointMergeTargetTokens: 1000,
   compressModel: "",
+  compressProviderId: "",
   compressProviderName: "",
   memoryModel: "",
+  memoryProviderId: "",
   memoryProviderName: "",
   titleModel: "",
+  titleProviderId: "",
   titleProviderName: "",
   enableInjectSystemPrompts: false,
   template: "{{input}}",

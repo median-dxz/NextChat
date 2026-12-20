@@ -16,8 +16,12 @@ import {
   type ServiceProviderName,
 } from "../constant";
 import { createPersistStore } from "../utils/store";
-import { getModelKey, mergeModelLists } from "../utils/model-list";
-import { normalizePersistedModelConfig } from "../utils/model";
+import { mergeModelLists } from "../utils/model-list";
+import {
+  normalizeModelConfigReferences,
+  parseCustomModelConfig,
+} from "../utils/model";
+import type { ModelOverrideConfig } from "../types/model";
 import type { Voice } from "rt-client";
 
 export type BuiltInModelType = (typeof DEFAULT_MODELS)[number]["name"];
@@ -65,11 +69,15 @@ export const DEFAULT_CONFIG = {
   dontShowMaskSplashScreen: false, // dont show splash screen when create chat
   hideBuiltinMasks: false, // dont add builtin masks
 
-  customModels: "",
+  customModels: {
+    defaultAvailable: true,
+    models: [],
+  } as ModelOverrideConfig,
   models: DEFAULT_MODELS as any as LLMModel[],
 
   modelConfig: {
     model: "gpt-4o-mini" as ModelType,
+    providerId: "openai",
     providerName: "OpenAI" as ServiceProvider,
     temperature: 0.5,
     top_p: 1,
@@ -84,11 +92,14 @@ export const DEFAULT_CONFIG = {
     checkpointTargetSegments: 4,
     checkpointMergeTargetTokens: 1000,
     compressModel: "",
-    compressProviderName: "" as ServiceProviderName | "",
+    compressProviderId: "",
+    compressProviderName: "",
     memoryModel: "",
-    memoryProviderName: "" as ServiceProviderName | "",
+    memoryProviderId: "",
+    memoryProviderName: "",
     titleModel: "",
-    titleProviderName: "" as ServiceProviderName | "",
+    titleProviderId: "",
+    titleProviderName: "",
     enableInjectSystemPrompts: true,
     template: config?.template ?? DEFAULT_INPUT_TEMPLATE,
     size: "1024x1024" as ModelSize,
@@ -183,37 +194,41 @@ export const useAppConfig = createPersistStore(
         return;
       }
 
-      const oldModels = get().models;
-      const modelMap: Record<string, LLMModel> = {};
-
-      for (const model of oldModels) {
-        model.available = false;
-        modelMap[getModelKey(model)] = model;
-      }
-
-      for (const model of newModels) {
-        model.available = true;
-        modelMap[getModelKey(model)] = model;
-      }
-
-      set(() => ({
-        models: Object.values(modelMap),
-      }));
+      set({models:mergeModelLists(
+        get().models.map(model=>({...model,available:false})),
+        newModels.map(model=>({...model,available:true}))
+      )});
     },
 
     allModels() {},
   }),
   {
     name: StoreKey.Config,
-    version: 4.2,
+    version: 4.3,
 
     merge(persistedState, currentState) {
       const state = persistedState as ChatConfig | undefined;
       if (!state) return { ...currentState };
-      const models = mergeModelLists(currentState.models, state.models);
+      const models = mergeModelLists(
+        currentState.models,
+        state.models ?? currentState.models,
+      );
+      const customModels =
+        typeof state.customModels === "string"
+          ? parseCustomModelConfig(state.customModels)
+          : state.customModels;
+      const persistedModelConfig = normalizeModelConfigReferences(
+        state.modelConfig,
+      );
+      const modelConfig = {
+        ...currentState.modelConfig,
+        ...persistedModelConfig,
+      };
       return {
         ...currentState,
         ...state,
+        customModels,
+        modelConfig,
         models,
       };
     },
@@ -234,7 +249,7 @@ export const useAppConfig = createPersistStore(
       }
 
       if (version < 3.5) {
-        state.customModels = "claude,claude-100k";
+        (state as any).customModels = "claude,claude-100k";
       }
 
       if (version < 3.6) {
@@ -284,8 +299,17 @@ export const useAppConfig = createPersistStore(
         delete legacyModelConfig.historyMessageCount;
         delete legacyModelConfig.compressMessageLengthThreshold;
         delete legacyModelConfig.sendMemory;
-        state.modelConfig = normalizePersistedModelConfig(state.modelConfig);
       }
+
+      state.customModels =
+        typeof state.customModels === "string"
+          ? parseCustomModelConfig(state.customModels)
+          : (state.customModels ??
+            structuredClone(DEFAULT_CONFIG.customModels));
+      state.modelConfig = {
+        ...DEFAULT_CONFIG.modelConfig,
+        ...normalizeModelConfigReferences(state.modelConfig),
+      };
 
       return state as any;
     },

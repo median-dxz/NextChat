@@ -16,28 +16,44 @@ afterEach(() => {
 });
 
 describe("config store persistence", () => {
-  test("migrates the formal v4.1 baseline directly to v4.2", async () => {
-    const legacyState = structuredClone(DEFAULT_CONFIG) as any;
-    const legacyModelConfig = legacyState.modelConfig;
-    legacyModelConfig.sendMemory = false;
-    legacyModelConfig.historyMessageCount = 7;
-    legacyModelConfig.compressMessageLengthThreshold = 1800;
+  test("preserves saved custom IDs during current-version hydration", async () => {
+    const references = {
+      model: "shared-model",
+      providerId: "custom:saved-main",
+      providerName: "Azure",
+      compressModel: "shared-model",
+      compressProviderId: "custom:saved-summary",
+      compressProviderName: "Google",
+      memoryModel: "shared-model",
+      memoryProviderId: "custom:saved-memory",
+      memoryProviderName: "OpenAI",
+      titleModel: "shared-model",
+      titleProviderId: "custom:saved-title",
+      titleProviderName: "DeepSeek",
+    };
+    vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(
+      JSON.stringify({
+        state: { modelConfig: references, customModels: { defaultAvailable: true, models: [] } },
+        version: 4.3,
+      }),
+    );
+    await useAppConfig.persist.rehydrate();
+    expect(useAppConfig.getState().modelConfig).toMatchObject(references);
+  });
 
-    for (const key of [
-      "contextWindowTokens",
-      "enableConversationSummaries",
-      "recentRawNodeCount",
-      "segmentTargetSourceTokens",
-      "segmentMaxSourceNodes",
-      "checkpointTargetSegments",
-      "checkpointMergeTargetTokens",
-      "titleModel",
-      "titleProviderName",
-      "memoryModel",
-      "memoryProviderName",
-    ]) {
-      delete legacyModelConfig[key];
-    }
+  test("chains the formal v4.1 baseline through v4.3", async () => {
+    const legacyState = {
+      customModels: "",
+      modelConfig: {
+        model: "gpt-4o-mini",
+        providerName: "OpenAI",
+        compressModel: "",
+        compressProviderName: "",
+        sendMemory: false,
+        historyMessageCount: 7,
+        compressMessageLengthThreshold: 1800,
+      },
+    };
 
     vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(
       JSON.stringify({
@@ -63,11 +79,61 @@ describe("config store persistence", () => {
       checkpointMergeTargetTokens: 1800,
       titleModel: DEFAULT_CONFIG.modelConfig.titleModel,
       titleProviderName: DEFAULT_CONFIG.modelConfig.titleProviderName,
+      titleProviderId: DEFAULT_CONFIG.modelConfig.titleProviderId,
       memoryModel: DEFAULT_CONFIG.modelConfig.memoryModel,
       memoryProviderName: DEFAULT_CONFIG.modelConfig.memoryProviderName,
+      memoryProviderId: DEFAULT_CONFIG.modelConfig.memoryProviderId,
+      providerId: "openai",
     });
     expect(migrated).not.toHaveProperty("historyMessageCount");
     expect(migrated).not.toHaveProperty("compressMessageLengthThreshold");
     expect(migrated).not.toHaveProperty("sendMemory");
+  });
+
+  test("migrates v4.2 provider names and local custom model rules", async () => {
+    const legacyState = {
+      customModels: "-all,+org/model@2026@Local Service=Local Alias",
+      modelConfig: {
+        model: "gpt-4o-mini",
+        providerName: "Azure",
+        compressModel: "compress-model",
+        compressProviderName: "Google",
+        memoryModel: "memory-model",
+        memoryProviderName: "Legacy Provider",
+        titleModel: "",
+        titleProviderName: "OpenAI",
+      },
+    };
+
+    vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(
+      JSON.stringify({
+        state: { ...legacyState, _hasHydrated: true },
+        version: 4.2,
+      }),
+    );
+
+    await useAppConfig.persist.rehydrate();
+
+    const state = useAppConfig.getState();
+    expect(state.modelConfig).toMatchObject({
+      providerId: "azure",
+      compressProviderId: "google",
+      memoryProviderId: "openai",
+      titleModel: "",
+      titleProviderId: "",
+      titleProviderName: "",
+    });
+    expect(state.customModels).toEqual({
+      defaultAvailable: false,
+      models: [
+        {
+          model: "org/model@2026",
+          providerId: "local service",
+          providerName: "Local Service",
+          available: true,
+          displayName: "Local Alias",
+        },
+      ],
+    });
   });
 });

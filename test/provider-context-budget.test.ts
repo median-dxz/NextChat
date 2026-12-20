@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { ServiceProvider } from "../app/constant";
 import { GeminiProApi } from "../app/client/platforms/google";
 
 const originalFetch = window.fetch;
@@ -33,6 +34,8 @@ describe("provider context adaptation", () => {
       messages,
       config: {
         model: "gemini-2.0-flash",
+        providerId: "google",
+        providerName: ServiceProvider.Google,
         temperature: 0.5,
         top_p: 1,
         max_tokens: 128,

@@ -6,9 +6,9 @@ import { StoreKey } from "../constant";
 import { getLang, Lang } from "../locales";
 import { BUILTIN_MASKS } from "../masks";
 import { createPersistStore } from "../utils/store";
-import { normalizePersistedModelConfig } from "../utils/model";
+import { normalizeModelConfigReferences } from "../utils/model";
 import { DEFAULT_TOPIC } from "./chat";
-import { ModelConfig, useAppConfig } from "./config";
+import { DEFAULT_CONFIG, ModelConfig, useAppConfig } from "./config";
 
 export type Mask = {
   id: string;
@@ -36,6 +36,31 @@ export type MaskState = typeof DEFAULT_MASK_STATE & {
 };
 
 export const DEFAULT_MASK_AVATAR = "gpt-bot";
+
+function mergeModelConfigReferences(
+  base: ModelConfig,
+  override: Partial<ModelConfig>,
+) {
+  const merged: any = { ...base, ...override };
+  const providerFields = [
+    ["providerName", "providerId"],
+    ["compressProviderName", "compressProviderId"],
+    ["memoryProviderName", "memoryProviderId"],
+    ["titleProviderName", "titleProviderId"],
+  ] as const;
+
+  providerFields.forEach(([nameKey, idKey]) => {
+    if (
+      Object.prototype.hasOwnProperty.call(override, nameKey) &&
+      !Object.prototype.hasOwnProperty.call(override, idKey)
+    ) {
+      merged[idKey] = undefined;
+    }
+  });
+
+  return normalizeModelConfigReferences(merged) as ModelConfig;
+}
+
 export const createEmptyMask = () =>
   ({
     id: nanoid(),
@@ -97,10 +122,10 @@ export const useMaskStore = createPersistStore(
         (m) =>
           ({
             ...m,
-            modelConfig: {
-              ...config.modelConfig,
-              ...m.modelConfig,
-            },
+            modelConfig: mergeModelConfigReferences(
+              config.modelConfig,
+              m.modelConfig,
+            ),
           }) as Mask,
       );
       return userMasks.concat(buildinMasks);
@@ -116,7 +141,7 @@ export const useMaskStore = createPersistStore(
   }),
   {
     name: StoreKey.Mask,
-    version: 3.2,
+    version: 3.3,
 
     migrate(state, version) {
       const newState = JSON.parse(JSON.stringify(state)) as MaskState;
@@ -134,9 +159,12 @@ export const useMaskStore = createPersistStore(
         newState.masks = updatedMasks;
       }
 
-      if (version < 3.2) {
-        Object.values(newState.masks).forEach((m) => {
-          m.modelConfig = normalizePersistedModelConfig(m.modelConfig);
+      if (version < 3.3) {
+        Object.values(newState.masks).forEach((mask) => {
+          mask.modelConfig = {
+            ...DEFAULT_CONFIG.modelConfig,
+            ...normalizeModelConfigReferences(mask.modelConfig),
+          };
         });
       }
 
