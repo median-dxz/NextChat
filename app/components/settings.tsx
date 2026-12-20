@@ -84,6 +84,8 @@ import { useMaskStore } from "../store/mask";
 import { ProviderType } from "../utils/cloud";
 import { TTSConfigList } from "./tts-config";
 import { RealtimeConfigList } from "./realtime-chat/realtime-config";
+import { useAllModels } from "../utils/hooks";
+import { ModelManagerModal } from "./model-manager";
 
 function EditPromptModal(props: { id: string; onClose: () => void }) {
   const promptStore = usePromptStore();
@@ -523,6 +525,11 @@ export function Settings() {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const config = useAppConfig();
   const updateConfig = config.update;
+  const allModels = useAllModels();
+  const availableModels = allModels.filter((model) => model.available);
+  const enabledProviderCount = new Set(
+    availableModels.map((model) => model.provider.id),
+  ).size;
 
   const updateStore = useUpdateStore();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -576,6 +583,7 @@ export function Settings() {
   const builtinCount = SearchService.count.builtin;
   const customCount = promptStore.getUserPrompts().length ?? 0;
   const [shouldShowPromptModal, setShowPromptModal] = useState(false);
+  const [showModelManager, setShowModelManager] = useState(false);
 
   const showUsage = accessStore.isAuthorized();
   useEffect(() => {
@@ -590,7 +598,7 @@ export function Settings() {
 
   useEffect(() => {
     const keydownEvent = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
         navigate(Path.Home);
       }
     };
@@ -1653,20 +1661,16 @@ export function Settings() {
           ) : null}
 
           <ListItem
-            title={Locale.Settings.Access.CustomModel.Title}
-            subTitle={Locale.Settings.Access.CustomModel.SubTitle}
-            vertical={true}
+            title={Locale.Settings.ProviderModelManager.Title}
+            subTitle={Locale.Settings.ProviderModelManager.Summary(
+              enabledProviderCount,
+              availableModels.length,
+            )}
           >
-            <input
-              aria-label={Locale.Settings.Access.CustomModel.Title}
-              style={{ width: "100%", maxWidth: "unset", textAlign: "left" }}
-              type="text"
-              value={config.customModels}
-              placeholder="model1,model2,model3"
-              onChange={(e) =>
-                config.update((config) => (config.customModels = e.currentTarget.value))
-              }
-            ></input>
+            <IconButton
+              text={Locale.Settings.ProviderModelManager.Manage}
+              onClick={() => setShowModelManager(true)}
+            />
           </ListItem>
         </List>
 
@@ -1681,7 +1685,12 @@ export function Settings() {
           />
         </List>
 
-        {shouldShowPromptModal && <UserPromptModal onClose={() => setShowPromptModal(false)} />}
+        {shouldShowPromptModal && (
+          <UserPromptModal onClose={() => setShowPromptModal(false)} />
+        )}
+        {showModelManager && (
+          <ModelManagerModal onClose={() => setShowModelManager(false)} />
+        )}
         <List>
           <RealtimeConfigList
             realtimeConfig={config.realtimeConfig}
