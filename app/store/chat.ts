@@ -3,7 +3,7 @@ import { nanoid } from "nanoid";
 import { getMessageText, isDalle3, safeLocalStorage, trimTopic } from "../utils";
 import { requestText } from "../client/request-text";
 import { showToast } from "../components/ui-lib";
-import { ClientApi } from "../client/api";
+import { getClientApi } from "../client/api";
 
 import { executeMcpAction, isMcpEnabled } from "@/app/mcp/actions";
 import { indexedDBStorage } from "@/app/utils/indexedDB-storage";
@@ -25,12 +25,19 @@ import { deepClone } from "../utils/clone";
 import { Conversation } from "../utils/conversation";
 import { ChatSessionEditor } from "./chat-session-editor";
 import { prettyObject } from "../utils/format";
-import { collectModelsWithDefaultModel, normalizePersistedModelConfig } from "../utils/model";
+import {
+  applyModelOverrides,
+  collectModelsWithDefaultModel,
+  normalizeModelConfigReferences,
+} from "../utils/model";
 import { createPersistStore } from "../utils/store";
 import { estimateTokenLength } from "../utils/token";
 import { useAccessStore } from "./access";
-import { createChatOrchestrator, type ChatOrchestrator } from "./chat-orchestrator";
-import { useAppConfig } from "./config";
+import {
+  createChatOrchestrator,
+  type ChatOrchestrator,
+} from "./chat-orchestrator";
+import { DEFAULT_CONFIG, useAppConfig } from "./config";
 import { createEmptyMask, Mask } from "./mask";
 import { usePluginStore } from "./plugin";
 import { createSummaryMaintenance, type SummaryMaintenance } from "./summary-maintenance";
@@ -40,7 +47,8 @@ const globalMemoryJobs = new Map<string, Promise<void>>();
 
 interface MemoryModelOverride {
   model: string;
-  providerName: ServiceProviderName;
+  providerId: string;
+  providerName: string;
 }
 
 export interface ChatStat {
@@ -108,6 +116,10 @@ export function restoreChatSession(session: ReturnType<typeof serializeChatSessi
   const stopTiming = Date.now() - REQUEST_TIMEOUT_MS;
   return {
     ...session,
+    mask: {
+      ...session.mask,
+      modelConfig: { ...DEFAULT_CONFIG.modelConfig, ...normalizeModelConfigReferences(session.mask.modelConfig) },
+    },
     messages: session.messages.map((message) => {
       const restored = Conversation.deserializeNode(message);
       const isStale = new Date(message.date).getTime() < stopTiming;
@@ -188,30 +200,40 @@ function migrateSessionToConversation(session: any) {
 
 function getSummarizeModel(
   currentModel: string,
-  providerName: ServiceProviderName,
-): [model: string, providerName: ServiceProviderName] {
+  providerId: string,
+  providerName: string,
+): [model: string, providerId: string, providerName: string] {
   // if it is using gpt-* models, force to use 4o-mini to summarize
-  if (currentModel.startsWith("gpt") || currentModel.startsWith("chatgpt")) {
+  if(providerId==="openai" && /^(gpt|chatgpt)/.test(currentModel)){
     const configStore = useAppConfig.getState();
     const accessStore = useAccessStore.getState();
-    const allModel = collectModelsWithDefaultModel(
+    const locallyOverriddenModels = applyModelOverrides(
       configStore.models,
-      [configStore.customModels, accessStore.customModels].join(","),
+      configStore.customModels,
+    );
+    const allModel = collectModelsWithDefaultModel(
+      locallyOverriddenModels,
+      accessStore.customModels,
       accessStore.defaultModel,
     );
-    const summarizeModel = allModel.find((m) => m.name === SUMMARIZE_MODEL && m.available);
-    const summarizeProvider = summarizeModel?.provider?.providerName;
-    if (summarizeModel && summarizeProvider && isServiceProviderName(summarizeProvider)) {
-      return [summarizeModel.name, summarizeProvider];
+    const summarizeModel = allModel.find(
+      (m) => m.provider.id===providerId && m.name === SUMMARIZE_MODEL && m.available,
+    );
+    if (summarizeModel) {
+      return [
+        summarizeModel.name,
+        summarizeModel.provider.id,
+        summarizeModel.provider?.providerName as string,
+      ];
     }
   }
-  if (currentModel.startsWith("gemini")) {
-    return [GEMINI_SUMMARIZE_MODEL, ServiceProvider.Google];
-  } else if (currentModel.startsWith("deepseek-")) {
-    return [DEEPSEEK_SUMMARIZE_MODEL, ServiceProvider.DeepSeek];
+  if (providerId==="google" && currentModel.startsWith("gemini")) {
+    return [GEMINI_SUMMARIZE_MODEL, "google", ServiceProvider.Google];
+  } else if (providerId==="deepseek" && currentModel.startsWith("deepseek-")) {
+    return [DEEPSEEK_SUMMARIZE_MODEL, "deepseek", ServiceProvider.DeepSeek];
   }
 
-  return [currentModel, providerName];
+  return [currentModel, providerId, providerName];
 }
 
 function countMessages(msgs: Conversation.Message[]) {
@@ -482,14 +504,18 @@ export const useChatStore = createPersistStore(
           return undefined;
         }
 
-        const [titleModel, titleProviderName] =
-          modelConfig.titleModel && modelConfig.titleProviderName
-            ? [modelConfig.titleModel, modelConfig.titleProviderName]
+        const [titleModel, titleProviderId, titleProviderName] =
+          modelConfig.titleModel
+            ? [
+                modelConfig.titleModel,
+                modelConfig.titleProviderId,
+                modelConfig.titleProviderName,
+              ]
             : getSummarizeModel(
                 session.mask.modelConfig.model,
+                session.mask.modelConfig.providerId,
                 session.mask.modelConfig.providerName,
               );
-
         // remove error messages if any
         const messages = Conversation(session).projectToCursor();
 
@@ -513,9 +539,11 @@ export const useChatStore = createPersistStore(
             }),
           ];
 
-          const message = await requestText(new ClientApi(titleProviderName), topicMessages, {
+          const message = await requestText(getClientApi({ id: titleProviderId, name: titleProviderName }), topicMessages, {
             ...modelConfig,
             model: titleModel,
+            providerId: titleProviderId,
+            providerName: titleProviderName,
           });
 
           return message.length > 0 ? trimTopic(message) : DEFAULT_TOPIC;
@@ -622,26 +650,29 @@ export const useChatStore = createPersistStore(
 
             const revision = session.globalMemory.revision;
             const modelConfig = session.mask.modelConfig;
-
-            let model: string;
-            let providerName: ServiceProviderName;
-
-            if (modelOverride) {
-              model = modelOverride.model;
-              providerName = modelOverride.providerName;
-            } else if (modelConfig.memoryModel && modelConfig.memoryProviderName) {
-              model = modelConfig.memoryModel;
-              providerName = modelConfig.memoryProviderName;
-            } else if (modelConfig.compressModel && modelConfig.compressProviderName) {
-              model = modelConfig.compressModel;
-              providerName = modelConfig.compressProviderName;
-            } else {
-              [model, providerName] = getSummarizeModel(
-                modelConfig.model,
-                modelConfig.providerName,
-              );
-            }
-
+            const [model, providerId, providerName] = modelOverride
+              ? [
+                  modelOverride.model,
+                  modelOverride.providerId,
+                  modelOverride.providerName,
+                ]
+              : modelConfig.memoryModel
+                ? [
+                    modelConfig.memoryModel,
+                    modelConfig.memoryProviderId,
+                    modelConfig.memoryProviderName,
+                  ]
+                : modelConfig.compressModel
+                  ? [
+                      modelConfig.compressModel,
+                      modelConfig.compressProviderId,
+                      modelConfig.compressProviderName,
+                    ]
+                  : getSummarizeModel(
+                      modelConfig.model,
+                      modelConfig.providerId,
+                      modelConfig.providerName,
+                    );
             const messages: Conversation.Message[] = [
               Conversation.createMessage({
                 role: "system",
@@ -656,9 +687,11 @@ export const useChatStore = createPersistStore(
               user,
               assistant,
             ];
-            const content = await requestText(new ClientApi(providerName), messages, {
+            const content = await requestText(getClientApi({ id: providerId, name: providerName }), messages, {
               ...modelConfig,
               model,
+              providerId,
+              providerName,
             });
             if (!content) {
               throw new Error(
@@ -876,7 +909,7 @@ export const useChatStore = createPersistStore(
           draft.conversation = next;
         });
       },
-      createClient: (providerName) => new ClientApi(providerName),
+      getClientApi,
       resolveDefaultModel: getSummarizeModel,
       summaryPrompt: Locale.Store.Prompt.Summarize,
     });
@@ -891,7 +924,7 @@ export const useChatStore = createPersistStore(
       updateSession(sessionId, updater) {
         get().updateSession(sessionId, updater);
       },
-      createClient: (providerName) => new ClientApi(providerName),
+      getClientApi,
       resolveTools(pluginIds) {
         if (pluginIds.length === 0) return undefined;
         return usePluginStore.getState().getAsTools(pluginIds);
@@ -997,7 +1030,6 @@ export const useChatStore = createPersistStore(
       if (version < 4) {
         newState.sessions.forEach((session: any) => {
           migrateSessionToConversation(session);
-          session.mask.modelConfig = normalizePersistedModelConfig(session.mask.modelConfig);
         });
       }
 

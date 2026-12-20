@@ -1,6 +1,5 @@
-import type { ClientApi } from "../client/api";
+import type { ClientApi, ProviderReference } from "../client/api";
 import { requestText } from "../client/request-text";
-import type { ServiceProviderName } from "../constant";
 import { getContextInputBudget } from "../utils/context-budget";
 import { Conversation } from "../utils/conversation";
 import type { SummaryMaintenancePlan } from "../utils/conversation/summary";
@@ -27,11 +26,12 @@ export interface SummaryMaintenanceDependencies {
     sessionId: string,
     updater: (conversation: Conversation.Api) => Conversation.Api | undefined,
   ): void;
-  createClient(providerName: ServiceProviderName): ClientApi;
+  getClientApi(provider: ProviderReference): ClientApi;
   resolveDefaultModel(
     currentModel: string,
-    providerName: ServiceProviderName,
-  ): [model: string, providerName: ServiceProviderName];
+    providerId: string,
+    providerName: string,
+  ): [model: string, providerId: string, providerName: string];
   summaryPrompt: string;
 }
 
@@ -59,7 +59,8 @@ async function requestSummary(
   messages: Conversation.MessageInput[],
   modelConfig: ModelConfig,
   model: string,
-  providerName: ServiceProviderName,
+  providerId: string,
+  providerName: string,
   summaryPrompt: string,
 ) {
   const content = await requestText(
@@ -71,7 +72,7 @@ async function requestSummary(
         date: "",
       }),
     ),
-    { ...modelConfig, model },
+    { ...modelConfig, model, providerId, providerName },
   );
 
   if (!content) {
@@ -113,18 +114,25 @@ export function createSummaryMaintenance(
             inputBudget,
             force: command.force,
           });
-
-    const [model, providerName] =
-      modelConfig.compressModel && modelConfig.compressProviderName
-        ? [modelConfig.compressModel, modelConfig.compressProviderName]
-        : dependencies.resolveDefaultModel(modelConfig.model, modelConfig.providerName);
+    const [model, providerId, providerName] = modelConfig.compressModel
+      ? [
+          modelConfig.compressModel,
+          modelConfig.compressProviderId,
+          modelConfig.compressProviderName,
+        ]
+      : dependencies.resolveDefaultModel(
+          modelConfig.model,
+          modelConfig.providerId,
+          modelConfig.providerName,
+        );
 
     if (segmentPlan) {
       const content = await requestSummary(
-        dependencies.createClient(providerName),
+        dependencies.getClientApi({ id: providerId, name: providerName }),
         segmentPlan.inputs.map((input) => input.message),
         modelConfig,
         model,
+        providerId,
         providerName,
         dependencies.summaryPrompt,
       );
@@ -147,10 +155,11 @@ export function createSummaryMaintenance(
     if (!checkpointPlan) return;
 
     const content = await requestSummary(
-      dependencies.createClient(providerName),
+      dependencies.getClientApi({ id: providerId, name: providerName }),
       checkpointPlan.inputs.map((input) => input.message),
       modelConfig,
       model,
+      providerId,
       providerName,
       dependencies.summaryPrompt,
     );

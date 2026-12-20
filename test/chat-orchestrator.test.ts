@@ -1,3 +1,4 @@
+import {ServiceProvider} from "../app/constant";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("../app/locales", () => ({ getLang: () => "en" }));
@@ -36,15 +37,16 @@ function createHarness(session: ChatOrchestratorSession) {
     ],
     handlers: { "target-tool": vi.fn() },
   };
+  const getClientApi = vi.fn(() => provider.api);
   const orchestrator = createChatOrchestrator({
     withStructure: async (_sessionId, action) => action(),
     getSession: repository.getSession,
     updateSession: repository.updateSession,
-    createClient: () => provider.api,
+    getClientApi,
     resolveTools: (pluginIds) => (pluginIds.length > 0 ? tools : undefined),
     completionEffects: { dispatch },
   });
-  return { orchestrator, provider, repository, dispatch };
+  return { orchestrator, provider, repository, dispatch, getClientApi };
 }
 
 afterEach(async () => {
@@ -122,10 +124,11 @@ describe("chat orchestrator", () => {
     } as const;
     const session = chatSession(undefined, {
       id: "reasoning",
-      modelConfig: { model: "target-model" as ModelType, chatParameters },
+      modelConfig: { model: "target-model" as ModelType, providerId:"custom:selected",providerName:ServiceProvider.Azure,chatParameters },
       pluginIds: ["target-plugin"],
     });
-    const { orchestrator, provider, repository, dispatch } = createHarness(session);
+    const { orchestrator, provider, repository, dispatch, getClientApi } =
+      createHarness(session);
 
     const handle = await orchestrator.start({
       kind: "input",
@@ -137,7 +140,14 @@ describe("chat orchestrator", () => {
       tools: { definitions: [{ function: { name: "target-tool" } }] },
     });
     expect(provider.requests[0]).not.toHaveProperty("pluginIds");
-    expect(provider.requests[0].config).not.toHaveProperty("providerName");
+    expect(provider.requests[0].config).toMatchObject({
+      providerId: "custom:selected",
+      providerName: "Azure",
+    });
+    expect(getClientApi).toHaveBeenCalledWith({
+      id: "custom:selected",
+      name: "Azure",
+    });
     let completed = false;
     void handle.completion.then(() => {
       completed = true;

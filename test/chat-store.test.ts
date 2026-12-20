@@ -1,21 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const apiMocks = vi.hoisted(() => ({ chat: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({ chat: vi.fn(), getClientApi: vi.fn() }));
 
 vi.mock("../app/client/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../app/client/api")>()),
-  ClientApi: class {
-    llm: {
-      providerName: string;
-      chat: (options: unknown) => unknown;
-    };
-
-    constructor(providerName: string) {
-      this.llm = {
-        providerName,
-        chat: (options) => apiMocks.chat(options, providerName),
-      };
-    }
+  getClientApi: (provider: unknown) => {
+    apiMocks.getClientApi(provider);
+    return { llm: { chat: apiMocks.chat } };
   },
 }));
 
@@ -34,7 +25,7 @@ vi.mock("../app/store/prompt", () => ({
 
 import { DEFAULT_TOPIC, useChatStore } from "../app/store/chat";
 import { useAppConfig } from "../app/store/config";
-import { StoreKey } from "../app/constant";
+import { ServiceProvider, StoreKey } from "../app/constant";
 import { indexedDBStorage } from "../app/utils/indexedDB-storage";
 import {
   deserializeAppState,
@@ -99,8 +90,9 @@ function mockPersistedChatState(version: number, sessions: unknown[]) {
   );
 }
 
-function setGlobalMemorySession() {
+function setGlobalMemorySession(modelConfig: Partial<typeof initialSession.mask.modelConfig> = {}) {
   const session = setSession([message("user", "question"), message("assistant", "answer")]);
+  session.mask.modelConfig = { ...session.mask.modelConfig, ...modelConfig };
   session.globalMemory = {
     enabled: true,
     prompt: "update memory",
@@ -112,6 +104,7 @@ function setGlobalMemorySession() {
 
 beforeEach(() => {
   apiMocks.chat.mockReset();
+  apiMocks.getClientApi.mockReset();
   useChatStore.setState({
     sessions: [structuredClone(initialSession)],
     currentSessionIndex: 0,
@@ -309,6 +302,51 @@ describe("chat store persistence and owned lifecycles", () => {
     expect(() => Conversation(migrated).validate()).not.toThrow();
   });
 
+  test("migrates v4 session model references to stable provider ids", async () => {
+    const persistedSession = structuredClone(initialSession) as any;
+    persistedSession.mask.modelConfig = {
+      model: "gpt-4o-mini",
+      providerName: "OpenAI",
+      compressModel: "compress-model",
+      compressProviderName: "Google",
+      memoryModel: "memory-model",
+      memoryProviderName: "Legacy Provider",
+      titleModel: "",
+      titleProviderName: "Azure",
+    };
+    mockPersistedChatState(4, [persistedSession]);
+
+    await useChatStore.persist.rehydrate();
+
+    expect(
+      useChatStore.getState().currentSession().mask.modelConfig,
+    ).toMatchObject({
+      providerId: "openai",
+      compressProviderId: "google",
+      memoryProviderId: "openai",
+      titleModel: "",
+      titleProviderId: "",
+      titleProviderName: "",
+    });
+  });
+
+  test("preserves an intentionally empty graph cursor during hydration", async () => {
+    const persistedSession = structuredClone(initialSession);
+    persistedSession.messages = linearNodes([
+      message("user", "root"),
+      message("assistant", "tail"),
+    ]);
+    persistedSession.rootNodeId = persistedSession.messages[0].id;
+    persistedSession.activeCursorId = undefined;
+    mockPersistedChatState(4, [persistedSession]);
+
+    await useChatStore.persist.rehydrate();
+
+    expect(
+      useChatStore.getState().currentSession().activeCursorId,
+    ).toBeUndefined();
+  });
+
   test("round-trips a branched conversation without changing its live state", async () => {
     const session = setSession([message("user", "question"), message("assistant", "partial")]);
     const [root, answer] = session.messages;
@@ -417,6 +455,88 @@ describe("chat store persistence and owned lifecycles", () => {
       revision: 2,
     });
   });
+
+  test("uses the configured memory model unless the update selects another", async () => {
+    const session = setGlobalMemorySession({
+      memoryModel: "configured-model",
+      memoryProviderId: "custom:configured",
+      memoryProviderName: "Azure",
+    });
+    const requestedModels: Array<{
+      model: string;
+      providerId: string;
+      providerName: string;
+    }> = [];
+    apiMocks.chat.mockImplementation((options) => {
+      requestedModels.push({
+        model: options.config.model,
+        providerId: options.config.providerId,
+        providerName: options.config.providerName,
+      });
+      options.onFinish("new memory", new Response(null, { status: 200 }));
+    });
+
+    await useChatStore.getState().updateGlobalMemory(session.id);
+    await useChatStore.getState().updateGlobalMemory(session.id, undefined, {
+      model: "temporary-model",
+      providerId: "custom:temporary",
+      providerName: "Azure",
+    });
+
+    expect(requestedModels).toEqual([
+      {
+        model: "configured-model",
+        providerId: "custom:configured",
+        providerName: "Azure",
+      },
+      {
+        model: "temporary-model",
+        providerId: "custom:temporary",
+        providerName: "Azure",
+      },
+    ]);
+    expect(apiMocks.getClientApi.mock.calls).toEqual([
+      [{ id: "custom:configured", name: "Azure" }],
+      [{ id: "custom:temporary", name: "Azure" }],
+    ]);
+  });
+
+  test.each(["gpt-custom", "gemini-custom", "deepseek-custom"])(
+    "keeps automatic title, memory, and summary requests on the custom Provider for %s",
+    async (model) => {
+      const session = setGlobalMemorySession({
+        model,
+        providerId: "custom:automatic",
+        providerName: ServiceProvider.Azure,
+        titleModel: "",
+        memoryModel: "",
+        compressModel: "",
+        enableConversationSummaries: true,
+      });
+      const requests: Array<{ model: string; providerId: string }> = [];
+      apiMocks.chat.mockImplementation((options) => {
+        requests.push(options.config);
+        options.onFinish("generated result", new Response(null, { status: 200 }));
+      });
+
+      await useChatStore.getState().requestSessionTitle(session, true);
+      await useChatStore.getState().updateGlobalMemory(session.id);
+      await useChatStore
+        .getState()
+        .generateNodeSummary(session.id, session.messages[1].id, true, "segment");
+
+      expect(requests).toMatchObject([
+        { model, providerId: "custom:automatic" },
+        { model, providerId: "custom:automatic" },
+        { model, providerId: "custom:automatic" },
+      ]);
+      expect(apiMocks.getClientApi.mock.calls).toEqual([
+        [{ id: "custom:automatic", name: "Azure" }],
+        [{ id: "custom:automatic", name: "Azure" }],
+        [{ id: "custom:automatic", name: "Azure" }],
+      ]);
+    },
+  );
 
   test("does not overwrite a manual global memory edit", async () => {
     const session = setGlobalMemorySession();

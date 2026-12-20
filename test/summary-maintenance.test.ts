@@ -14,14 +14,15 @@ import { createInMemorySessionStore } from "./helpers/session-repository";
 function createHarness(session: SummaryMaintenanceSession) {
   const repository = createInMemorySessionStore([session]);
   const provider = createDeferredClientApi();
+  const getClientApi = vi.fn(() => provider.api);
   const maintenance = createSummaryMaintenance({
     getSession: repository.getSession,
     updateConversation: repository.updateConversation,
-    createClient: () => provider.api,
-    resolveDefaultModel: () => ["summary-model", ServiceProvider.OpenAI],
+    getClientApi,
+    resolveDefaultModel: () => ["summary-model", "openai", ServiceProvider.OpenAI],
     summaryPrompt: "Summarize the conversation",
   });
-  return { maintenance, provider, repository };
+  return { maintenance, provider, repository, getClientApi };
 }
 
 function summarySession(id: string, pairs = 1) {
@@ -110,8 +111,16 @@ describe("summary maintenance", () => {
 
   test("coalesces one target and commits Segment before Checkpoint", async () => {
     const session = summarySession("coalesce");
+    Object.assign(session.mask.modelConfig, {
+      model: "shared-model",
+      providerId: "custom:main",
+      providerName: "Main Provider",
+      compressModel: "shared-model",
+      compressProviderId: "custom:summary",
+      compressProviderName: "Azure",
+    });
     const targetNodeId = session.messages.at(-1)!.id;
-    const { maintenance, provider, repository } = createHarness(session);
+    const { maintenance, provider, repository, getClientApi } = createHarness(session);
 
     const command = { sessionId: session.id, targetNodeId, force: true };
     const first = maintenance.maintain(command);
@@ -120,9 +129,18 @@ describe("summary maintenance", () => {
     await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
     expect(provider.requests[0]).not.toHaveProperty("pluginIds");
     expect(provider.requests[0]).not.toHaveProperty("tools");
-    expect(provider.requests[0].config).not.toHaveProperty("providerName");
+    expect(provider.requests[0].config).toMatchObject({
+      model: "shared-model",
+      providerId: "custom:summary",
+      providerName: "Azure",
+    });
     provider.finish(0, "segment result");
     await vi.waitFor(() => expect(provider.requests).toHaveLength(2));
+    expect(provider.requests[1].config).toMatchObject({
+      model: "shared-model",
+      providerId: "custom:summary",
+      providerName: "Azure",
+    });
     provider.finish(1, "checkpoint result");
     await first;
 
@@ -131,6 +149,10 @@ describe("summary maintenance", () => {
       .messages.find((message) => message.id === targetNodeId)!;
     expect(target.nodeSummaries?.segment?.content).toBe("segment result");
     expect(target.nodeSummaries?.checkpoint?.content).toBe("checkpoint result");
+    expect(getClientApi.mock.calls).toEqual([
+      [{ id: "custom:summary", name: "Azure" }],
+      [{ id: "custom:summary", name: "Azure" }],
+    ]);
   });
 
   test("does not overwrite a Segment edited during generation", async () => {

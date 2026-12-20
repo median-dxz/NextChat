@@ -1,13 +1,10 @@
-import type { ChatOptions, ChatTools, ClientApi, MultimodalContent } from "../client/api";
+import type { ChatOptions, ChatTools, ClientApi, MultimodalContent, ProviderReference } from "../client/api";
 import {
   DEFAULT_INPUT_TEMPLATE,
-  DEFAULT_MODELS,
   DEFAULT_SYSTEM_TEMPLATE,
   KnowledgeCutOffDate,
   MCP_SYSTEM_TEMPLATE,
   MCP_TOOLS_TEMPLATE,
-  ServiceProvider,
-  type ServiceProviderName,
 } from "../constant";
 import { getLang } from "../locales";
 import { getAllTools, isMcpEnabled } from "../mcp/actions";
@@ -89,7 +86,7 @@ export interface ChatOrchestratorDependencies {
       },
     ) => void | false,
   ): void;
-  createClient(providerName: ServiceProviderName): ClientApi;
+  getClientApi(provider: ProviderReference): ClientApi;
   resolveTools(pluginIds: string[]): ChatTools | undefined;
   completionEffects: ChatCompletionEffects;
 }
@@ -195,8 +192,7 @@ function startProviderRun(
 
 function fillTemplateWith(input: string, modelConfig: ModelConfig) {
   const cutoff = KnowledgeCutOffDate[modelConfig.model] ?? KnowledgeCutOffDate.default;
-  const modelInfo = DEFAULT_MODELS.find((model) => model.name === modelConfig.model);
-  const serviceProvider = modelInfo?.provider.providerName ?? ServiceProvider.OpenAI;
+  const serviceProvider = modelConfig.providerName;
   const vars = {
     ServiceProvider: serviceProvider,
     cutoff,
@@ -448,11 +444,16 @@ export function createChatOrchestrator(
           node.reasoningDurationMs ??= Math.max(0, Date.now() - reasoningStartedAt!);
         });
       };
-      const api = dependencies.createClient(modelConfig.providerName);
+      const api = dependencies.getClientApi({
+        id: modelConfig.providerId,
+        name: modelConfig.providerName,
+      });
       const providerRun = startProviderRun(api, {
         messages: assembly.messages,
         config: {
           model: modelConfig.model,
+          providerId: modelConfig.providerId,
+          providerName: modelConfig.providerName,
           temperature: modelConfig.temperature,
           top_p: modelConfig.top_p,
           max_tokens: assembly.effectiveMaxOutputTokens,

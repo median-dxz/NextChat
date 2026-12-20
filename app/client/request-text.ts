@@ -12,6 +12,8 @@ export function requestText(
       messages: messages.map(({ role, content }) => ({ role, content })),
       config: {
         model: config.model,
+        providerId: config.providerId,
+        providerName: config.providerName,
         temperature: config.temperature,
         top_p: config.top_p,
         max_tokens: config.max_tokens,
