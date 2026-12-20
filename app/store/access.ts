@@ -25,7 +25,13 @@ import type { DangerConfig } from "../config/types";
 import { createPersistStore } from "../utils/store";
 import { ensure } from "../utils/clone";
 import { DEFAULT_CONFIG } from "./config";
-import { getModelProvider } from "../utils/model";
+import { getModelProvider, normalizeModelReference } from "../utils/model";
+import type { CustomProviderProfile } from "../types/model";
+
+export type {
+  CustomProviderModel,
+  CustomProviderProfile,
+} from "../types/model";
 
 let fetchState = 0; // 0 not fetch, 1 fetching, 2 done
 
@@ -147,6 +153,8 @@ const DEFAULT_ACCESS_STATE = {
   customModels: "",
   defaultModel: "",
   visionModels: "",
+
+  customProviders: [] as CustomProviderProfile[],
 
   // tts config
   edgeTTSVoiceName: "zh-CN-YunxiNeural",
@@ -271,8 +279,15 @@ export const useAccessStore = createPersistStore(
           const defaultModel = res.defaultModel ?? "";
           if (defaultModel !== "") {
             const [model, providerName] = getModelProvider(defaultModel);
-            DEFAULT_CONFIG.modelConfig.model = model;
-            DEFAULT_CONFIG.modelConfig.providerName = providerName as any;
+            const reference = normalizeModelReference(
+              model,
+              "",
+              providerName ?? ServiceProvider.OpenAI,
+            );
+            DEFAULT_CONFIG.modelConfig.model = reference.model as any;
+            DEFAULT_CONFIG.modelConfig.providerId = reference.providerId;
+            DEFAULT_CONFIG.modelConfig.providerName =
+              reference.providerName as any;
           }
 
           return res;
@@ -291,7 +306,7 @@ export const useAccessStore = createPersistStore(
   }),
   {
     name: StoreKey.Access,
-    version: 2,
+    version: 3,
     migrate(persistedState, version) {
       if (version < 2) {
         const state = persistedState as {
@@ -302,6 +317,10 @@ export const useAccessStore = createPersistStore(
         };
         state.openaiApiKey = state.token;
         state.azureApiVersion = "2023-08-01-preview";
+      }
+
+      if (version < 3) {
+        (persistedState as typeof DEFAULT_ACCESS_STATE).customProviders = [];
       }
 
       return persistedState as any;
