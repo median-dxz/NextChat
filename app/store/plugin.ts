@@ -150,15 +150,14 @@ export const FunctionToolService = {
   },
 };
 
-export const createEmptyPlugin = () =>
-  ({
-    id: nanoid(),
-    title: "",
-    version: "1.0.0",
-    content: "",
-    builtin: false,
-    createdAt: Date.now(),
-  }) as Plugin;
+export const createEmptyPlugin = (): Plugin => ({
+  id: nanoid(),
+  title: "",
+  version: "1.0.0",
+  content: "",
+  builtin: false,
+  createdAt: Date.now(),
+});
 
 export const DEFAULT_PLUGIN_STATE = {
   plugins: {} as Record<string, Plugin>,
@@ -168,36 +167,12 @@ export const usePluginStore = createPersistStore(
   { ...DEFAULT_PLUGIN_STATE },
 
   (set, get) => ({
-    create(plugin?: Partial<Plugin>) {
-      const plugins = get().plugins;
-      const id = plugin?.id || nanoid();
-      plugins[id] = {
-        ...createEmptyPlugin(),
-        ...plugin,
-        id,
-        builtin: false,
-      };
-
-      set(() => ({ plugins }));
-      get().markUpdate();
-
-      return plugins[id];
-    },
-    updatePlugin(id: string, updater: (plugin: Plugin) => void) {
-      const plugins = get().plugins;
-      const plugin = plugins[id];
-      if (!plugin) return;
-      const updatePlugin = { ...plugin };
-      updater(updatePlugin);
-      if (plugin.content || updatePlugin.content) {
-        const tool = buildTools(updatePlugin);
-        const { title, version } = tool.api.definition.info;
-        updatePlugin.title = title;
-        updatePlugin.version = version;
-        FunctionToolService.tools[id] = tool;
-      }
-      plugins[id] = updatePlugin;
-      set(() => ({ plugins }));
+    savePlugin(plugin: Plugin) {
+      const tool = buildTools(plugin);
+      const { title, version } = tool.api.definition.info;
+      const saved = { ...plugin, title, version };
+      FunctionToolService.tools[plugin.id] = tool;
+      set((state) => ({ plugins: { ...state.plugins, [plugin.id]: saved } }));
       get().markUpdate();
     },
     delete(id: string) {
@@ -218,8 +193,8 @@ export const usePluginStore = createPersistStore(
         handlers: selected.reduce((handlers, item) => Object.assign(handlers, item.funcs), {}),
       };
     },
-    get(id?: string) {
-      return get().plugins[id ?? 1145141919810];
+    get(id: string) {
+      return get().plugins[id];
     },
     getAll() {
       return Object.values(get().plugins).sort((a, b) => b.createdAt - a.createdAt);
@@ -254,10 +229,7 @@ export const usePluginStore = createPersistStore(
             builtinPlugins
               .filter((item: any) => item?.content)
               .forEach((item: any) => {
-                const plugin = state.create(item);
-                state.updatePlugin(plugin.id, (plugin) => {
-                  plugin.builtin = true;
-                });
+                state.savePlugin({ ...createEmptyPlugin(), ...item, builtin: true });
               });
           });
         });

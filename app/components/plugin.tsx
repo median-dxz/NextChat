@@ -19,15 +19,20 @@ import ConfirmIcon from "../icons/confirm.svg";
 import ReloadIcon from "../icons/reload.svg";
 import GithubIcon from "../icons/github.svg";
 
-import { usePluginStore, FunctionToolService } from "../store/plugin";
-import { PasswordInput, List, ListItem } from "./ui-lib";
+import {
+  createEmptyPlugin,
+  FunctionToolService,
+  type Plugin,
+  usePluginStore,
+} from "../store/plugin";
+import { Input, PasswordInput, List, ListItem } from "./ui-lib";
 import Locale from "../locales";
 import { useNavigate } from "react-router";
 import { useState, useEffect, useRef } from "react";
 import clsx from "clsx";
 
 export function PluginPage() {
-  const editor = useModalState<{ id: string }>();
+  const editor = useModalState<Plugin>();
   const confirm = useConfirm();
 
   const navigate = useNavigate();
@@ -76,10 +81,7 @@ export function PluginPage() {
               className={styles["create"]}
               icon={<AddIcon />}
               text={Locale.Plugin.Page.Create}
-              onClick={() => {
-                const createdPlugin = pluginStore.create();
-                editor.show({ id: createdPlugin.id! });
-              }}
+              onClick={() => editor.show(createEmptyPlugin())}
             />
           </div>
 
@@ -122,7 +124,7 @@ export function PluginPage() {
                   <IconButton
                     icon={<EditIcon />}
                     text={Locale.Plugin.Item.Edit}
-                    onClick={() => editor.show({ id: m.id })}
+                    onClick={() => editor.show(m)}
                   />
                   {!m.builtin && (
                     <IconButton
@@ -142,34 +144,21 @@ export function PluginPage() {
         </div>
       </div>
 
-      <PluginEditor id={editor.data?.id} {...editor.modalProps} />
+      {editor.data && (
+        <PluginEditor key={editor.data.id} plugin={editor.data} {...editor.modalProps} />
+      )}
     </ErrorBoundary>
   );
 }
 
-function PluginEditor({ id, ...modal }: { id?: string } & ModalProps) {
+function PluginEditor({ plugin, ...modal }: { plugin: Plugin } & ModalProps) {
+  const [draft, setDraft] = useState(() => ({ ...plugin }));
   const importRequest = useRef<AbortController | undefined>(undefined);
-  const contentRef = useRef<HTMLElement>(null);
-  const pluginStore = usePluginStore();
-  const editingPluginId = id;
-  const editingPlugin = pluginStore.get(editingPluginId);
-  const editingPluginTool = FunctionToolService.get(editingPlugin?.id);
+  const savePlugin = usePluginStore((store) => store.savePlugin);
+  const tools =
+    draft.content === plugin.content ? FunctionToolService.get(plugin.id)?.tools : undefined;
 
-  const applyContent = (content: string) => {
-    if (content === usePluginStore.getState().get(id).content) return true;
-    try {
-      pluginStore.updatePlugin(editingPlugin.id, (plugin) => {
-        plugin.content = content;
-      });
-      return true;
-    } catch (e) {
-      console.error(e);
-      toastManager.add({ title: Locale.Plugin.EditModal.Error });
-      return false;
-    }
-  };
-
-  const [loadUrl, setLoadUrl] = useState<string>("");
+  const [loadUrl, setLoadUrl] = useState("");
   const loadFromUrl = async (loadUrl: string) => {
     importRequest.current?.abort();
     const controller = new AbortController();
@@ -194,7 +183,7 @@ function PluginEditor({ id, ...modal }: { id?: string } & ModalProps) {
         } catch {
           /* YAML content is preserved. */
         }
-        applyContent(content);
+        setDraft((current) => ({ ...current, content }));
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -203,131 +192,135 @@ function PluginEditor({ id, ...modal }: { id?: string } & ModalProps) {
     }
   };
 
-  useEffect(() => () => importRequest.current?.abort(), [modal.open, id]);
+  useEffect(() => () => importRequest.current?.abort(), []);
 
   const close = () => {
     importRequest.current?.abort();
-    if (!applyContent(contentRef.current!.innerText)) {
-      return false;
-    }
     modal.onClose();
   };
 
   return (
     <Modal {...modal} onClose={close}>
-      {editingPlugin && (
-        <DialogSurface
-          title={Locale.Plugin.EditModal.Title(editingPlugin?.builtin)}
-          actions={[
-            <IconButton
-              icon={<ConfirmIcon />}
-              text={Locale.UI.Confirm}
-              key="export"
-              render={<Dialog.Close />}
-            />,
-          ]}
-        >
-          <List>
-            <ListItem title={Locale.Plugin.EditModal.Auth}>
+      <DialogSurface
+        title={Locale.Plugin.EditModal.Title(draft.builtin)}
+        actions={[
+          <IconButton key="cancel" text={Locale.UI.Cancel} render={<Dialog.Close />} />,
+          <IconButton
+            icon={<ConfirmIcon />}
+            text={Locale.UI.Confirm}
+            key="confirm"
+            render={
+              <Dialog.Close
+                onClick={(event) => {
+                  try {
+                    savePlugin(draft);
+                  } catch (error) {
+                    event.preventBaseUIHandler();
+                    console.error(error);
+                    toastManager.add({ title: Locale.Plugin.EditModal.Error });
+                  }
+                }}
+              />
+            }
+          />,
+        ]}
+      >
+        <List>
+          <ListItem title={Locale.Plugin.EditModal.Auth}>
+            <select
+              value={draft.authType ?? ""}
+              onChange={(e) => {
+                const authType = e.currentTarget.value;
+                setDraft((current) => ({ ...current, authType }));
+              }}
+            >
+              <option value="">{Locale.Plugin.Auth.None}</option>
+              <option value="bearer">{Locale.Plugin.Auth.Bearer}</option>
+              <option value="basic">{Locale.Plugin.Auth.Basic}</option>
+              <option value="custom">{Locale.Plugin.Auth.Custom}</option>
+            </select>
+          </ListItem>
+          {["bearer", "basic", "custom"].includes(draft.authType ?? "") && (
+            <ListItem title={Locale.Plugin.Auth.Location}>
               <select
-                value={editingPlugin?.authType}
+                value={draft.authLocation ?? "header"}
                 onChange={(e) => {
-                  pluginStore.updatePlugin(editingPlugin.id, (plugin) => {
-                    plugin.authType = e.target.value;
-                  });
+                  const authLocation = e.currentTarget.value;
+                  setDraft((current) => ({ ...current, authLocation }));
                 }}
               >
-                <option value="">{Locale.Plugin.Auth.None}</option>
-                <option value="bearer">{Locale.Plugin.Auth.Bearer}</option>
-                <option value="basic">{Locale.Plugin.Auth.Basic}</option>
-                <option value="custom">{Locale.Plugin.Auth.Custom}</option>
+                <option value="header">{Locale.Plugin.Auth.LocationHeader}</option>
+                <option value="query">{Locale.Plugin.Auth.LocationQuery}</option>
+                <option value="body">{Locale.Plugin.Auth.LocationBody}</option>
               </select>
             </ListItem>
-            {["bearer", "basic", "custom"].includes(editingPlugin.authType as string) && (
-              <ListItem title={Locale.Plugin.Auth.Location}>
-                <select
-                  value={editingPlugin?.authLocation}
-                  onChange={(e) => {
-                    pluginStore.updatePlugin(editingPlugin.id, (plugin) => {
-                      plugin.authLocation = e.target.value;
-                    });
-                  }}
-                >
-                  <option value="header">{Locale.Plugin.Auth.LocationHeader}</option>
-                  <option value="query">{Locale.Plugin.Auth.LocationQuery}</option>
-                  <option value="body">{Locale.Plugin.Auth.LocationBody}</option>
-                </select>
-              </ListItem>
-            )}
-            {editingPlugin.authType == "custom" && (
-              <ListItem title={Locale.Plugin.Auth.CustomHeader}>
-                <input
-                  type="text"
-                  value={editingPlugin?.authHeader}
-                  onChange={(e) => {
-                    pluginStore.updatePlugin(editingPlugin.id, (plugin) => {
-                      plugin.authHeader = e.target.value;
-                    });
-                  }}
-                ></input>
-              </ListItem>
-            )}
-            {["bearer", "basic", "custom"].includes(editingPlugin.authType as string) && (
-              <ListItem title={Locale.Plugin.Auth.Token}>
-                <PasswordInput
-                  type="text"
-                  value={editingPlugin?.authToken}
-                  onChange={(e) => {
-                    pluginStore.updatePlugin(editingPlugin.id, (plugin) => {
-                      plugin.authToken = e.currentTarget.value;
-                    });
-                  }}
-                ></PasswordInput>
-              </ListItem>
-            )}
-          </List>
-          <List>
-            <ListItem title={Locale.Plugin.EditModal.Content}>
-              <div className={pluginStyles["plugin-schema"]}>
-                <input
-                  type="text"
-                  style={{ minWidth: 200 }}
-                  onInput={(e) => setLoadUrl(e.currentTarget.value)}
-                ></input>
-                <IconButton
-                  icon={<ReloadIcon />}
-                  text={Locale.Plugin.EditModal.Load}
-                  onClick={() => loadFromUrl(loadUrl)}
-                />
-              </div>
+          )}
+          {draft.authType === "custom" && (
+            <ListItem title={Locale.Plugin.Auth.CustomHeader}>
+              <input
+                type="text"
+                value={draft.authHeader ?? ""}
+                onChange={(e) => {
+                  const authHeader = e.currentTarget.value;
+                  setDraft((current) => ({ ...current, authHeader }));
+                }}
+              ></input>
             </ListItem>
-            <ListItem
-              subTitle={
-                <div className={clsx("markdown-body", pluginStyles["plugin-content"])} dir="auto">
-                  <pre>
-                    <code
-                      ref={contentRef}
-                      contentEditable={true}
-                      dangerouslySetInnerHTML={{
-                        __html: editingPlugin.content,
-                      }}
-                      onInput={() => importRequest.current?.abort()}
-                      onBlur={(e) => applyContent(e.currentTarget.innerText)}
-                    ></code>
-                  </pre>
-                </div>
-              }
-            ></ListItem>
-            {editingPluginTool?.tools.map((tool, index) => (
-              <ListItem
-                key={index}
-                title={tool?.function?.name}
-                subTitle={tool?.function?.description}
+          )}
+          {["bearer", "basic", "custom"].includes(draft.authType ?? "") && (
+            <ListItem title={Locale.Plugin.Auth.Token}>
+              <PasswordInput
+                aria-label={Locale.Plugin.Auth.Token}
+                value={draft.authToken ?? ""}
+                onChange={(e) => {
+                  const authToken = e.currentTarget.value;
+                  setDraft((current) => ({ ...current, authToken }));
+                }}
+              ></PasswordInput>
+            </ListItem>
+          )}
+        </List>
+        <List>
+          <ListItem title={Locale.Plugin.EditModal.Content}>
+            <div className={pluginStyles["plugin-schema"]}>
+              <input
+                type="text"
+                style={{ minWidth: 200 }}
+                aria-label={Locale.Plugin.EditModal.Load}
+                value={loadUrl}
+                onChange={(e) => setLoadUrl(e.currentTarget.value)}
+              ></input>
+              <IconButton
+                icon={<ReloadIcon />}
+                text={Locale.Plugin.EditModal.Load}
+                disabled={!loadUrl.trim()}
+                onClick={() => loadFromUrl(loadUrl)}
               />
-            ))}
-          </List>
-        </DialogSurface>
-      )}
+            </div>
+          </ListItem>
+          <ListItem vertical>
+            <Input
+              aria-label={Locale.Plugin.EditModal.Content}
+              className={pluginStyles["plugin-content"]}
+              rows={10}
+              spellCheck={false}
+              value={draft.content}
+              onChange={(event) => {
+                importRequest.current?.abort();
+                const content = event.currentTarget.value;
+                setDraft((current) => ({ ...current, content }));
+              }}
+            />
+          </ListItem>
+          {tools?.map((tool, index) => (
+            <ListItem
+              key={index}
+              title={tool?.function?.name}
+              subTitle={tool?.function?.description}
+            />
+          ))}
+        </List>
+      </DialogSurface>
     </Modal>
   );
 }
