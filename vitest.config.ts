@@ -5,16 +5,16 @@ export default defineConfig({
   resolve: {
     alias: [
       {
+        find: /^.*\/icons\/[^/]+\.svg$/,
+        replacement: fileURLToPath(new URL("./test/mocks/icon.ts", import.meta.url)),
+      },
+      {
         find: "@",
         replacement: fileURLToPath(new URL(".", import.meta.url)),
       },
       {
         find: "nanoid",
         replacement: fileURLToPath(new URL("./test/mocks/nanoid.ts", import.meta.url)),
-      },
-      {
-        find: /^.*\/icons\/[^/]+\.svg$/,
-        replacement: fileURLToPath(new URL("./test/mocks/icon.ts", import.meta.url)),
       },
     ],
   },

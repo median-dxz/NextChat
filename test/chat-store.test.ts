@@ -127,6 +127,17 @@ afterEach(() => {
 });
 
 describe("chat store persistence and owned lifecycles", () => {
+  test("deletes the requested session after a new session shifts its index", () => {
+    const targetId = useChatStore.getState().currentSession().id;
+    useChatStore.getState().newSession();
+    const newSessionId = useChatStore.getState().currentSession().id;
+
+    useChatStore.getState().deleteSession(targetId);
+
+    expect(useChatStore.getState().sessions.map((session) => session.id)).toEqual([newSessionId]);
+    expect(useChatStore.getState().currentSession().id).toBe(newSessionId);
+  });
+
   test("updates the latest graph and metadata without mutating prior snapshots", () => {
     const session = setSession([message("user", "before")]);
     const latestAssistant = Conversation.createNode({
@@ -432,5 +443,19 @@ describe("chat store persistence and owned lifecycles", () => {
     await updating;
 
     expect(useChatStore.getState().currentSession().globalMemory.content).toBe("manual memory");
+  });
+
+  test("reports a failed global memory update and allows the next update", async () => {
+    const session = setGlobalMemorySession();
+    const error = new Error("Memory service unavailable");
+    apiMocks.chat.mockImplementationOnce((options) => options.onError(error));
+    await expect(useChatStore.getState().updateGlobalMemory(session.id)).rejects.toBe(error);
+    expect(useChatStore.getState().currentSession().globalMemory.content).toBe("old memory");
+
+    apiMocks.chat.mockImplementationOnce((options) =>
+      options.onFinish("recovered memory", new Response(null, { status: 200 })),
+    );
+    await useChatStore.getState().updateGlobalMemory(session.id);
+    expect(useChatStore.getState().currentSession().globalMemory.content).toBe("recovered memory");
   });
 });
