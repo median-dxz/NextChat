@@ -1,3 +1,8 @@
+import { Modal, ImageDialog } from "../modal";
+import { useModalState } from "../use-modal-state";
+import { useConfirm } from "../overlay-confirm";
+import { toastManager } from "../overlay-toast";
+
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
@@ -49,7 +54,8 @@ import { Prompt, usePromptStore } from "../../store/prompt";
 
 import { IconButton } from "../button";
 import styles from "./chat.module.scss";
-import actionStyles from "./chat-actions.module.scss";
+import layoutStyles from "../conversation-layout.module.scss";
+import actionStyles from "../action-button.module.scss";
 
 import { useNavigate } from "react-router";
 import { ClientApi } from "../../client/api";
@@ -70,13 +76,13 @@ import { Avatar } from "../emoji";
 import { ExportMessageModal } from "../exporter";
 import { MaskAvatar } from "../mask";
 import { ReasoningDisclosure } from "../reasoning";
-import { showConfirm, showToast } from "../ui-lib";
 
 import clsx from "clsx";
 import { isEmpty } from "lodash-es";
 import { Conversation } from "../../utils/conversation";
 import { BranchSelectorModal } from "./branch-selector-modal";
-import { ChatAction, ChatActions } from "./chat-actions";
+import { ChatActions } from "./chat-actions";
+import { ActionButton } from "../action-button";
 import { useSyncGlobalModelConfig } from "./chat-model-hooks";
 import { getChatScrollUpdate, useScrollToBottom } from "./chat-scroll";
 import { EditMessageModal } from "./edit-message-modal";
@@ -100,30 +106,25 @@ const RealtimeChat = dynamic(
   },
 );
 
-function PromptToast(props: {
-  showToast?: boolean;
-  showModal?: boolean;
-  setShowModal: (_: boolean) => void;
-}) {
+function PinnedInputHint(props: { visible: boolean; onOpen: () => void }) {
   const chatStore = useChatStore();
   const session = chatStore.currentSession();
   const context = session.pinnedInputs;
 
   return (
     <div className={styles["prompt-toast"]} key="prompt-toast">
-      {props.showToast && context.length > 0 && (
-        <div
+      {props.visible && context.length > 0 && (
+        <button
+          type="button"
+          onClick={props.onOpen}
           className={clsx(styles["prompt-toast-inner"], "clickable")}
-          role="button"
-          onClick={() => props.setShowModal(true)}
         >
           <BrainIcon />
           <span className={styles["prompt-toast-content"]}>
             {Locale.Context.Toast(context.length)}
           </span>
-        </div>
+        </button>
       )}
-      {props.showModal && <SessionConfigModel onClose={() => props.setShowModal(false)} />}
     </div>
   );
 }
@@ -271,10 +272,16 @@ function ChatView() {
   const fontSize = config.fontSize;
   const fontFamily = config.fontFamily;
 
-  const [showExport, setShowExport] = useState(false);
-  const [showGlobalMemory, setShowGlobalMemory] = useState(false);
-  const [viewingNodeId, setViewingNodeId] = useState<string>();
-  const [branchParentId, setBranchParentId] = useState<string>();
+  const confirm = useConfirm();
+  const sessionConfig = useModalState();
+  const exporter = useModalState();
+  const editor = useModalState();
+  const { show: openShortcuts, ...shortcuts } = useModalState();
+  const nodeViewer = useModalState<string>();
+  const branchSelector = useModalState<string>();
+  const memory = useModalState();
+  const image = useModalState<{ src: string | Blob }>();
+
   const [actionMessageId, setActionMessageId] = useState<string>();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -331,7 +338,10 @@ function ChatView() {
     prev: () => chatStore.nextSession(-1),
     next: () => chatStore.nextSession(1),
     fork: () => chatStore.forkSession(),
-    del: () => chatStore.deleteSession(chatStore.currentSessionIndex),
+    del: () => {
+      const session = chatStore.sessions[chatStore.currentSessionIndex];
+      chatStore.deleteSession(session.id);
+    },
   });
 
   // only search prompts when user input is short
@@ -370,7 +380,9 @@ function ChatView() {
       .catch((error) => {
         setIsLoading(false);
         setUserInput(userInput);
-        showToast(error instanceof Error ? error.message : Locale.Memory.CompactFailed);
+        toastManager.add({
+          title: error instanceof Error ? error.message : Locale.Memory.CompactFailed,
+        });
       });
     setAttachImages([]);
     chatStore.setLastInput(userInput);
@@ -436,7 +448,9 @@ function ChatView() {
       })
       .catch((error) => {
         setIsLoading(false);
-        showToast(error instanceof Error ? error.message : Locale.Memory.CompactFailed);
+        toastManager.add({
+          title: error instanceof Error ? error.message : Locale.Memory.CompactFailed,
+        });
       });
     inputRef.current?.focus();
   };
@@ -453,10 +467,16 @@ function ChatView() {
       } as Conversation.Message);
     });
 
-    showToast(Locale.Chat.Actions.SaveToPinnedToastContent, {
-      text: Locale.Chat.Actions.SaveToPinnedToastAction,
-      onClick: () => {
-        setShowPromptModal(true);
+    const toastId = toastManager.add({
+      title: Locale.Chat.Actions.SaveToPinnedToastContent,
+      actionProps: {
+        children: Locale.Chat.Actions.SaveToPinnedToastAction,
+        onClick: () => {
+          if (useChatStore.getState().currentSession().id === session.id) {
+            sessionConfig.show();
+          }
+          toastManager.close(toastId);
+        },
       },
     });
   };
@@ -498,7 +518,7 @@ function ChatView() {
         })
         .catch((e) => {
           console.error("[OpenAI Speech]", e);
-          showToast(prettyObject(e));
+          toastManager.add({ title: prettyObject(e) });
           setSpeechStatus(false);
         })
         .finally(() => setSpeechLoading(false));
@@ -586,8 +606,6 @@ function ChatView() {
     requestBottom("button");
   }
 
-  const [showPromptModal, setShowPromptModal] = useState(false);
-
   const [clientConfig] = useState(getClientConfig);
 
   const autoFocus = !isMobileScreen; // wont auto focus on mobile screen
@@ -601,7 +619,7 @@ function ChatView() {
     code: (text) => {
       if (accessStore.disableFastLink) return;
       console.log("[Command] got code from url: ", text);
-      showConfirm(Locale.URLCommand.Code + `code = ${text}`).then((res) => {
+      confirm(Locale.URLCommand.Code + `code = ${text}`).then((res) => {
         if (res) {
           accessStore.update((access) => (access.accessCode = text));
         }
@@ -619,7 +637,7 @@ function ChatView() {
         console.log("[Command] got settings from url: ", payload);
 
         if (payload.key || payload.url) {
-          showConfirm(Locale.URLCommand.Settings + `\n${JSON.stringify(payload, null, 4)}`).then(
+          confirm(Locale.URLCommand.Settings + `\n${JSON.stringify(payload, null, 4)}`).then(
             (res) => {
               if (!res) return;
               if (payload.key) {
@@ -637,9 +655,6 @@ function ChatView() {
       }
     },
   });
-
-  // edit / insert message modal
-  const [isEditingMessage, setIsEditingMessage] = useState(false);
 
   // remember unfinished input
   useEffect(() => {
@@ -735,7 +750,6 @@ function ChatView() {
   }
 
   // 快捷键 shortcut keys
-  const [showShortcutKeyModal, setShowShortcutKeyModal] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -776,7 +790,7 @@ function ChatView() {
       // 展示快捷键 command + /
       else if ((event.metaKey || event.ctrlKey) && event.key === "/") {
         event.preventDefault();
-        setShowShortcutKeyModal(true);
+        openShortcuts();
       }
     };
 
@@ -785,13 +799,13 @@ function ChatView() {
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [messages, chatStore, navigate, session]);
+  }, [messages, chatStore, navigate, session, openShortcuts]);
 
   const [showChatSidePanel, setShowChatSidePanel] = useState(false);
 
   return (
     <>
-      <div className={styles.chat} key={session.id}>
+      <div className={layoutStyles.page} key={session.id}>
         <div className="window-header" data-tauri-drag-region>
           {isMobileScreen && (
             <div className="window-actions">
@@ -805,13 +819,14 @@ function ChatView() {
             </div>
           )}
 
-          <div className={clsx("window-header-title", styles["chat-body-title"])}>
-            <div
+          <div className={clsx("window-header-title", layoutStyles.title)}>
+            <button
+              type="button"
               className={clsx("window-header-main-title", styles["chat-body-main-title"])}
-              onClickCapture={() => setIsEditingMessage(true)}
+              onClick={() => editor.show()}
             >
               {!session.topic ? DEFAULT_TOPIC : session.topic}
-            </div>
+            </button>
             <div className="window-header-sub-title">
               {Locale.Chat.SubTitle(session.messages.length)}
             </div>
@@ -823,7 +838,7 @@ function ChatView() {
                   icon={<RenameIcon />}
                   title={Locale.Chat.EditMessage.Title}
                   aria={Locale.Chat.EditMessage.Title}
-                  onClick={() => setIsEditingMessage(true)}
+                  onClick={() => editor.show()}
                 />
               </div>
             )}
@@ -831,9 +846,7 @@ function ChatView() {
               <IconButton
                 icon={<ExportIcon />}
                 title={Locale.Chat.Actions.Export}
-                onClick={() => {
-                  setShowExport(true);
-                }}
+                onClick={() => exporter.show()}
               />
             </div>
             {showMaxIcon && (
@@ -850,16 +863,12 @@ function ChatView() {
             )}
           </div>
 
-          <PromptToast
-            showToast={!isAtBottom}
-            showModal={showPromptModal}
-            setShowModal={setShowPromptModal}
-          />
+          <PinnedInputHint visible={!isAtBottom} onOpen={() => sessionConfig.show()} />
         </div>
         <div className={styles["chat-main"]}>
           <div className={styles["chat-body-container"]}>
             <div
-              className={styles["chat-body"]}
+              className={layoutStyles.body}
               ref={scrollRef}
               onScroll={(e) => onChatBodyScroll(e.currentTarget)}
               onWheel={userScrollHandlers.onWheel}
@@ -919,7 +928,7 @@ function ChatView() {
                         <IconButton
                           icon={<EditIcon />}
                           aria={Locale.Chat.Actions.Edit}
-                          onClick={() => setViewingNodeId(storedNode.id)}
+                          onClick={() => nodeViewer.show(storedNode.id)}
                         />
                       );
                     }
@@ -949,29 +958,20 @@ function ChatView() {
                           }}
                         >
                           <div className={styles["chat-message-container"]}>
-                            <div
-                              className={clsx(
-                                styles["chat-message-header"],
-                                actionStyles["chat-message-header"],
-                              )}
-                            >
+                            <div className={styles["chat-message-header"]}>
                               <div className={styles["chat-message-avatar"]}>
                                 <div className={styles["chat-message-overlay"]}>
                                   {avatarOverlay}
                                 </div>
                                 {isUser ? (
                                   <Avatar avatar={config.avatar} />
+                                ) : ["system"].includes(message.role) ? (
+                                  <Avatar avatar="2699-fe0f" />
                                 ) : (
-                                  <>
-                                    {["system"].includes(message.role) ? (
-                                      <Avatar avatar="2699-fe0f" />
-                                    ) : (
-                                      <MaskAvatar
-                                        avatar={session.mask.avatar}
-                                        model={message.model || session.mask.modelConfig.model}
-                                      />
-                                    )}
-                                  </>
+                                  <MaskAvatar
+                                    avatar={session.mask.avatar}
+                                    model={message.model || session.mask.modelConfig.model}
+                                  />
                                 )}
                               </div>
                               {!isUser && (
@@ -979,41 +979,36 @@ function ChatView() {
                               )}
 
                               {renderActions && (
-                                <div
-                                  className={clsx(
-                                    styles["chat-message-actions"],
-                                    actionStyles["chat-message-actions"],
-                                  )}
-                                >
-                                  <div className={actionStyles["chat-input-actions"]}>
+                                <div className={styles["chat-message-actions"]}>
+                                  <div className={actionStyles.group}>
                                     {message.streaming ? (
-                                      <ChatAction
+                                      <ActionButton
                                         text={Locale.Chat.Actions.Stop}
                                         icon={<StopIcon />}
                                         onClick={() => onUserStop(message.id)}
                                       />
                                     ) : (
                                       <>
-                                        <ChatAction
+                                        <ActionButton
                                           text={Locale.Chat.Actions.Retry}
                                           icon={<ResetIcon />}
                                           onClick={() => onResend(message)}
                                           disabled={!retryableMessageIds.has(message.id)}
                                         />
 
-                                        <ChatAction
+                                        <ActionButton
                                           text={Locale.Chat.Actions.Delete}
                                           icon={<DeleteIcon />}
                                           onClick={() => onDelete(message.id)}
                                         />
 
-                                        <ChatAction
+                                        <ActionButton
                                           text={Locale.Chat.Actions.Copy}
                                           icon={<CopyIcon />}
                                           onClick={() => copyToClipboard(messageText)}
                                         />
                                         {config.ttsConfig.enable && (
-                                          <ChatAction
+                                          <ActionButton
                                             text={
                                               speechStatus
                                                 ? Locale.Chat.Actions.StopSpeech
@@ -1121,17 +1116,17 @@ function ChatView() {
                                 <div
                                   className={clsx(
                                     styles["chat-message-node-actions"],
-                                    actionStyles["chat-input-actions"],
+                                    actionStyles.group,
                                     (isCursorNode || actionMessageId === message.id) &&
                                       styles["chat-message-node-actions-active"],
                                   )}
                                 >
-                                  <ChatAction
+                                  <ActionButton
                                     text={Locale.Chat.Graph.Branch}
                                     icon={<BranchIcon />}
-                                    onClick={() => setBranchParentId(storedNode.id)}
+                                    onClick={() => branchSelector.show(storedNode.id)}
                                   />
-                                  <ChatAction
+                                  <ActionButton
                                     text={Locale.Chat.Graph.Continue}
                                     icon={<ContinueIcon />}
                                     active={isCursorNode}
@@ -1153,15 +1148,15 @@ function ChatView() {
                   })}
               </div>
             </div>
-            <div className={clsx(styles["chat-input-panel"], actionStyles["chat-input-panel"])}>
+            <div className={styles["chat-input-panel"]}>
               <PromptHints prompts={promptHints} onPromptSelect={onPromptSelect} />
 
               <ChatActions
                 uploadImage={uploadImage}
                 setAttachImages={setAttachImages}
                 setUploading={setUploading}
-                showPromptModal={() => setShowPromptModal(true)}
-                showGlobalMemory={() => setShowGlobalMemory(true)}
+                openSessionConfig={() => sessionConfig.show()}
+                openMemory={() => memory.show()}
                 scrollToBottom={scrollToBottom}
                 hitBottom={isAtBottom}
                 uploading={uploading}
@@ -1176,7 +1171,7 @@ function ChatView() {
                   setUserInput("/");
                   onSearch("");
                 }}
-                setShowShortcutKeyModal={setShowShortcutKeyModal}
+                openShortcuts={openShortcuts}
                 setUserInput={setUserInput}
                 setShowChatSidePanel={setShowChatSidePanel}
               />
@@ -1251,35 +1246,46 @@ function ChatView() {
           </div>
         </div>
       </div>
-      {showExport && <ExportMessageModal onClose={() => setShowExport(false)} />}
 
-      {isEditingMessage && (
-        <EditMessageModal
-          onClose={() => {
-            setIsEditingMessage(false);
-          }}
+      <Modal {...sessionConfig.modalProps}>
+        <SessionConfigModel sessionId={session.id} />
+      </Modal>
+      <Modal {...exporter.modalProps}>
+        <ExportMessageModal
+          sessionId={session.id}
+          active={exporter.modalProps.open}
+          onOpenImage={(src) => image.show({ src })}
         />
-      )}
-
-      {showShortcutKeyModal && <ShortcutKeyModal onClose={() => setShowShortcutKeyModal(false)} />}
-
-      {viewingNodeId && (
-        <NodeViewerModal
-          nodeId={viewingNodeId}
-          onClose={() => setViewingNodeId(undefined)}
-          onPin={onPinMessage}
-        />
-      )}
-
-      {branchParentId && (
-        <BranchSelectorModal
-          parentId={branchParentId}
-          onClose={() => setBranchParentId(undefined)}
-          onStartBranch={() => inputRef.current?.focus()}
-        />
-      )}
-
-      {showGlobalMemory && <GlobalMemoryModal onClose={() => setShowGlobalMemory(false)} />}
+      </Modal>
+      <Modal {...editor.modalProps}>
+        <EditMessageModal sessionId={session.id} active={editor.modalProps.open} />
+      </Modal>
+      <Modal {...shortcuts.modalProps}>
+        <ShortcutKeyModal />
+      </Modal>
+      <Modal {...nodeViewer.modalProps}>
+        {nodeViewer.data && (
+          <NodeViewerModal
+            sessionId={session.id}
+            nodeId={nodeViewer.data}
+            active={nodeViewer.modalProps.open}
+            onPin={onPinMessage}
+          />
+        )}
+      </Modal>
+      <Modal {...branchSelector.modalProps}>
+        {branchSelector.data && (
+          <BranchSelectorModal
+            sessionId={session.id}
+            parentId={branchSelector.data}
+            branchInputRef={inputRef}
+          />
+        )}
+      </Modal>
+      <Modal {...memory.modalProps}>
+        <GlobalMemoryModal sessionId={session.id} />
+      </Modal>
+      <Modal {...image.modalProps}>{image.data && <ImageDialog {...image.data} />}</Modal>
     </>
   );
 }

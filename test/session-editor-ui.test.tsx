@@ -1,5 +1,17 @@
-import { act, cleanup, fireEvent, render, renderHook, within } from "@testing-library/react";
-import { StrictMode, useState } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as testingRender,
+  within,
+  waitFor,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { StrictMode } from "react";
+import { ToastProvider, toastManager } from "../app/components/overlay-toast";
+import { ConfirmProvider } from "../app/components/overlay-confirm";
+import { useModalState } from "../app/components/use-modal-state";
+import { Modal } from "../app/components/modal";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("../app/store/prompt", () => ({ usePromptStore: () => ({ search: vi.fn() }) }));
@@ -9,7 +21,6 @@ vi.mock("../app/components/markdown", () => ({
 
 import { NodeViewerModal } from "../app/components/chat";
 import { EditMessageModal } from "../app/components/chat/edit-message-modal";
-import { useSessionEditor } from "../app/components/chat/session-editor";
 import { useChatStore } from "../app/store/chat";
 import { ChatGPTApi } from "../app/client/platforms/openai";
 import { ServiceProvider } from "../app/constant";
@@ -19,20 +30,22 @@ import Locale from "../app/locales";
 
 const original = useChatStore.getState();
 
-beforeEach(() => {
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value() {
-      this.setAttribute("open", "");
-    },
+async function render(node: React.ReactNode) {
+  const view = testingRender(
+    <MemoryRouter>
+      <ToastProvider>
+        <ConfirmProvider>{node}</ConfirmProvider>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(within(view.container).getByRole("button", { name: "Open editor" }));
+  await view.findByRole("dialog", {
+    name: (name) => name === Locale.Chat.Graph.Node || name === Locale.Chat.EditMessage.Title,
   });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value() {
-      this.removeAttribute("open");
-    },
-  });
+  return view;
+}
 
+beforeEach(() => {
   const session = {
     ...structuredClone(original.sessions[0]),
     ...linearConversation([
@@ -48,8 +61,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).showModal;
-  delete (HTMLDialogElement.prototype as Partial<HTMLDialogElement>).close;
 
   useChatStore.setState({
     sessions: original.sessions,
@@ -57,37 +68,91 @@ afterEach(() => {
   });
 });
 
-function EditorHost({
-  onClose,
+function EditorScope({
+  sessionId,
   nodeId,
   onPin = () => {},
 }: {
-  onClose(): void;
+  sessionId: string;
   nodeId?: string;
   onPin?(message: Conversation.Message): void;
 }) {
-  const [open, setOpen] = useState(true);
-  const close = () => {
-    setOpen(false);
-    onClose();
-  };
-  if (!open) return null;
-  return nodeId ? (
-    <NodeViewerModal nodeId={nodeId} onClose={close} onPin={onPin} />
-  ) : (
-    <EditMessageModal onClose={close} />
+  const editor = useModalState();
+  return (
+    <>
+      <button onClick={() => editor.show()}>Open editor</button>
+      <Modal {...editor.modalProps}>
+        {nodeId ? (
+          <NodeViewerModal
+            sessionId={sessionId}
+            active={editor.modalProps.open}
+            nodeId={nodeId}
+            onPin={onPin}
+          />
+        ) : (
+          <EditMessageModal sessionId={sessionId} active={editor.modalProps.open} />
+        )}
+      </Modal>
+    </>
   );
 }
 
+function EditorHost(props: Omit<React.ComponentProps<typeof EditorScope>, "sessionId">) {
+  const sessionId = useChatStore((state) => state.currentSession().id);
+  return <EditorScope key={sessionId} sessionId={sessionId} {...props} />;
+}
+
+function holdExit(dialog: HTMLElement) {
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  Object.defineProperty(dialog, "getAnimations", {
+    value: () => [{ finished, effect: { getTiming: () => ({ duration: 300 }) } }],
+  });
+  return finish;
+}
+
 describe("session editor lifecycle", () => {
-  test("generation disables input and Save while Cancel invalidates late results", async () => {
+  test("closing releases the editing lease before its draft finishes exiting", async () => {
+    const beginEdit = vi.spyOn(useChatStore.getState(), "beginSessionEdit");
+    const view = testingRender(
+      <MemoryRouter>
+        <ToastProvider>
+          <ConfirmProvider>
+            <EditorHost />
+          </ConfirmProvider>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    expect(beginEdit).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("button", { name: "Open editor" }));
+    await view.findByRole("dialog");
+    fireEvent.input(view.getByDisplayValue("saved title"), {
+      target: { value: "discarded title" },
+    });
+    const dialog = view.getByRole("dialog");
+    const finishExit = holdExit(dialog);
+    fireEvent.click(view.getByRole("button", { name: Locale.UI.Cancel }));
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByDisplayValue("discarded title")).toBeInTheDocument();
+    const lease = useChatStore
+      .getState()
+      .beginSessionEdit(useChatStore.getState().currentSession().id);
+    lease.release();
+    await act(async () => finishExit());
+    await waitFor(() => expect(view.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(view.getByRole("button", { name: "Open editor" }));
+    await view.findByRole("dialog");
+    expect(view.getByDisplayValue("saved title")).toBeInTheDocument();
+  });
+  test.each(["result", "error"])("Cancel invalidates a late generation %s", async (outcome) => {
     const provider = vi.spyOn(ChatGPTApi.prototype, "chat").mockResolvedValue(undefined);
+    const notify = vi.spyOn(toastManager, "add");
     const saved = structuredClone(useChatStore.getState().currentSession());
     saved.mask.modelConfig.compressModel = "summary-model";
     saved.mask.modelConfig.compressProviderName = ServiceProvider.OpenAI;
     useChatStore.setState({ sessions: [saved] });
 
-    const view = render(<EditorHost nodeId="a" onClose={vi.fn()} />);
+    const view = await render(<EditorHost nodeId="a" />);
     const segment = view.getByText(Locale.Chat.Graph.Segment).closest("details")!;
     fireEvent.click(
       within(segment).getByRole("button", { name: Locale.Chat.Graph.GenerateSummary }),
@@ -97,19 +162,26 @@ describe("session editor lifecycle", () => {
     expect(view.getByRole("button", { name: Locale.Chat.Graph.Save })).toBeDisabled();
     expect(view.getByRole("button", { name: Locale.UI.Cancel })).toBeEnabled();
 
+    const dialog = view.getByRole("dialog");
+    const finishExit = holdExit(dialog);
     fireEvent.click(view.getByRole("button", { name: Locale.UI.Cancel }));
 
-    expect(view.queryByRole("dialog")).not.toBeInTheDocument();
-
     await act(async () => {
-      provider.mock.calls[0][0].onFinish("late", new Response(null, { status: 200 }));
+      if (outcome === "result")
+        provider.mock.calls[0][0].onFinish("late", new Response(null, { status: 200 }));
+      else provider.mock.calls[0][0].onError?.(new Error("late generation error"));
     });
 
+    expect(dialog).toBeInTheDocument();
+    expect(notify).not.toHaveBeenCalled();
+    await act(async () => finishExit());
+    await waitFor(() => expect(view.queryByRole("dialog")).not.toBeInTheDocument());
     expect(provider).toHaveBeenCalledTimes(1);
     expect(useChatStore.getState().currentSession()).toEqual(saved);
+    expect(notify).not.toHaveBeenCalled();
   });
 
-  test("saving a pinned input snapshots the draft and survives cancelling node edits", () => {
+  test("saving a pinned input snapshots the draft and survives cancelling node edits", async () => {
     const saved = structuredClone(useChatStore.getState().currentSession());
     const onPin = vi.fn((message: Conversation.Message) =>
       useChatStore.getState().updateSession(saved.id, (session) => {
@@ -117,7 +189,7 @@ describe("session editor lifecycle", () => {
       }),
     );
 
-    const view = render(<EditorHost nodeId="a" onClose={vi.fn()} onPin={onPin} />);
+    const view = await render(<EditorHost nodeId="a" onPin={onPin} />);
     fireEvent.change(view.getByDisplayValue("saved answer"), {
       target: { value: "prompt draft" },
     });
@@ -145,13 +217,12 @@ describe("session editor lifecycle", () => {
     expect(useChatStore.getState().currentSession().messages).toEqual(saved.messages);
   });
 
-  test.each(["Cancel", "Escape"])("%s discards edits and releases the lease", (method) => {
+  test.each(["Cancel", "Escape"])("%s discards edits and releases the lease", async (method) => {
     const saved = structuredClone(useChatStore.getState().currentSession());
-    const closed = vi.fn();
 
-    const view = render(
+    const view = await render(
       <StrictMode>
-        <EditorHost onClose={closed} />
+        <EditorHost />
       </StrictMode>,
     );
     fireEvent.input(view.getByDisplayValue("saved title"), {
@@ -172,18 +243,41 @@ describe("session editor lifecycle", () => {
 
       expect(input).not.toHaveFocus();
       expect(dialog).toBeInTheDocument();
-      expect(closed).not.toHaveBeenCalled();
       expect(input).toHaveValue("discarded question");
       expect(useChatStore.getState().currentSession()).toEqual(saved);
 
-      fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      fireEvent.keyDown(dialog, { key: "Escape" });
     }
-
-    expect(closed).toHaveBeenCalledTimes(1);
     expect(useChatStore.getState().currentSession()).toEqual(saved);
 
     const lease = useChatStore.getState().beginSessionEdit(saved.id);
     lease.release();
+  });
+
+  test("a generating reply keeps its place between editable messages", async () => {
+    const session = {
+      ...useChatStore.getState().currentSession(),
+      ...linearConversation([
+        { role: "user", content: "before" },
+        { role: "assistant", streaming: true, content: "partial" },
+        { role: "user", content: "after" },
+      ]),
+    };
+    useChatStore.setState({ sessions: [session] });
+    const view = await render(<EditorHost />);
+    const indicator = view.getByRole("img", { name: Locale.Chat.Typing });
+    expect(
+      view.getByDisplayValue("before").compareDocumentPosition(indicator) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      indicator.compareDocumentPosition(view.getByDisplayValue("after")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(view.queryByDisplayValue("partial")).not.toBeInTheDocument();
+    expect(
+      view.queryByRole("button", { name: Locale.Chat.Graph.Drag + " 2" }),
+    ).not.toBeInTheDocument();
   });
 
   test("Confirm preserves the completed reply and publishes local edits atomically", async () => {
@@ -195,10 +289,9 @@ describe("session editor lifecycle", () => {
     const run = await useChatStore.getState().onUserInput("current question");
     const request = provider.mock.calls[0][0];
     request.onUpdate?.("partial answer", "partial answer");
-    const closed = vi.fn();
-    const view = render(<EditorHost onClose={closed} />);
+    const view = await render(<EditorHost />);
     expect(view.queryByDisplayValue("partial answer")).not.toBeInTheDocument();
-    expect(view.getByText(Locale.Chat.EditMessage.StreamingExcluded)).toBeInTheDocument();
+    expect(view.getByRole("img", { name: Locale.Chat.Typing })).toBeInTheDocument();
 
     fireEvent.click(view.getByRole("button", { name: `${Locale.Chat.Actions.Delete} 3` }));
     expect(view.getByText(Locale.Chat.EditMessage.ExcludedNodeAffected)).toBeInTheDocument();
@@ -219,6 +312,7 @@ describe("session editor lifecycle", () => {
       streaming: false,
     });
     expect(view.queryByDisplayValue("finished answer")).not.toBeInTheDocument();
+    expect(view.getByRole("img", { name: Locale.Chat.Typing })).toBeInTheDocument();
     const published: Array<{ topic: string; content: Conversation.Content }> = [];
     const unsubscribe = useChatStore.subscribe((store) => {
       const session = store.currentSession();
@@ -235,6 +329,14 @@ describe("session editor lifecycle", () => {
 
       expect(published).toEqual([]);
 
+      vi.spyOn(useChatStore.getState(), "updateSession").mockImplementationOnce(() => {
+        throw new Error("Edit could not be saved");
+      });
+      fireEvent.click(view.getByRole("button", { name: Locale.UI.Confirm }));
+      expect(view.getByText("Edit could not be saved")).toBeInTheDocument();
+      expect(view.getByRole("dialog", { name: Locale.Chat.EditMessage.Title })).toBeInTheDocument();
+      expect(published).toEqual([]);
+
       fireEvent.click(view.getByRole("button", { name: Locale.UI.Confirm }));
 
       expect(published).toEqual([{ topic: "confirmed title", content: "confirmed question" }]);
@@ -244,43 +346,44 @@ describe("session editor lifecycle", () => {
           .currentSession()
           .messages.find((node) => node.id === run.assistantNodeId),
       ).toEqual(finished);
-      expect(closed).toHaveBeenCalledTimes(1);
 
-      const reopened = render(<EditorHost onClose={vi.fn()} />);
+      const reopened = await render(<EditorHost />);
       expect(reopened.getByDisplayValue("finished answer")).toBeEnabled();
-      expect(
-        reopened.queryByText(Locale.Chat.EditMessage.StreamingExcluded),
-      ).not.toBeInTheDocument();
+      expect(reopened.queryByRole("img", { name: Locale.Chat.Typing })).not.toBeInTheDocument();
     } finally {
       unsubscribe();
     }
   });
 
-  test.each(["unmount", "switch"])("%s discards the draft and frees its session", (method) => {
-    const saved = structuredClone(useChatStore.getState().currentSession());
-    const onClose = vi.fn();
-
-    const hook = renderHook(() => useSessionEditor(onClose), { wrapper: StrictMode });
-    act(() => hook.result.current.dispatch({ type: "set-topic", topic: "discarded" }));
-
-    if (method === "unmount") hook.unmount();
-    if (method === "switch")
-      act(() => {
-        useChatStore.setState({
-          sessions: [saved, { ...saved, id: "other" }],
-          currentSessionIndex: 1,
+  test.each(["unmount", "switch"])(
+    "%s discards the draft and frees its session",
+    async (method) => {
+      const saved = structuredClone(useChatStore.getState().currentSession());
+      const view = await render(
+        <StrictMode>
+          <EditorHost />
+        </StrictMode>,
+      );
+      fireEvent.input(view.getByDisplayValue("saved title"), { target: { value: "discarded" } });
+      if (method === "unmount") view.unmount();
+      if (method === "switch")
+        act(() => {
+          useChatStore.setState((state) => ({
+            sessions: [...state.sessions, { ...structuredClone(saved), id: "other" }],
+            currentSessionIndex: state.sessions.length,
+          }));
         });
-      });
-    if (method !== "unmount") expect(onClose).toHaveBeenCalledTimes(1);
-    const remaining = useChatStore.getState().sessions.find((item) => item.id === saved.id);
-    expect(remaining).toEqual(saved);
+      await waitFor(() => expect(view.queryByRole("dialog")).not.toBeInTheDocument());
+      const remaining = useChatStore.getState().sessions.find((item) => item.id === saved.id);
+      expect(remaining).toEqual(saved);
 
-    act(() => {
-      useChatStore.setState({ sessions: [saved], currentSessionIndex: 0 });
-    });
-    const lease = useChatStore.getState().beginSessionEdit(saved.id);
-    lease.release();
-  });
+      act(() => {
+        useChatStore.setState({ currentSessionIndex: 0 });
+      });
+      const lease = useChatStore.getState().beginSessionEdit(saved.id);
+      lease.release();
+    },
+  );
 
   test("saving a generated summary after editing confirms the final source and preserves coverage", async () => {
     const provider = vi.spyOn(ChatGPTApi.prototype, "chat").mockResolvedValue(undefined);
@@ -288,7 +391,7 @@ describe("session editor lifecycle", () => {
     saved.mask.modelConfig.compressModel = "summary-model";
     saved.mask.modelConfig.compressProviderName = ServiceProvider.OpenAI;
     useChatStore.setState({ sessions: [saved] });
-    const view = render(<EditorHost nodeId="a" onClose={vi.fn()} />);
+    const view = await render(<EditorHost nodeId="a" />);
     const segment = view.getByText(Locale.Chat.Graph.Segment).closest("details")!;
 
     fireEvent.click(

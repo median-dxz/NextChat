@@ -1,5 +1,5 @@
 .global-memory-dialog {
-  width: min(92vw, 680px);
+  --modal-width: min(92vw, 680px);
   --modal-padding: 16px;
 }
 
@@ -54,10 +54,4 @@
 .global-memory-model select {
   width: 100%;
   text-align: start;
-}
-
-@media only screen and (max-width: 600px) {
-  .global-memory-dialog {
-    width: 100vw;
-  }
 }

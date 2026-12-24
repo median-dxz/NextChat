@@ -1,3 +1,4 @@
+import { toastManager } from "../overlay-toast";
 import { IconButton } from "@/app/components/button";
 import GithubIcon from "@/app/icons/github.svg";
 import SDIcon from "@/app/icons/sd.svg";
@@ -20,7 +21,7 @@ import {
 
 import { getParams, getModelParamBasicData } from "./sd-panel";
 import { useSdStore } from "@/app/store/sd";
-import { showToast } from "@/app/components/ui-lib";
+
 import { useMobileScreen } from "@/app/utils";
 
 const SdPanel = dynamic(async () => (await import("@/app/components/sd")).SdPanel, {
@@ -45,7 +46,7 @@ export function SideBar(props: { className?: string }) {
       reqParams[item.value] = params[item.value] ?? null;
       if (item.required) {
         if (!reqParams[item.value]) {
-          showToast(Locale.SdPanel.ParamIsRequired(item.name));
+          toastManager.add({ title: Locale.SdPanel.ParamIsRequired(item.name) });
           return;
         }
       }

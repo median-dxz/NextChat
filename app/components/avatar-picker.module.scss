@@ -1,0 +1,16 @@
+.picker {
+  width: 350px;
+}
+
+.trigger {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+@media (max-width: 600px) {
+  .picker {
+    width: auto;
+  }
+}

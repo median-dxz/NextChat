@@ -1,5 +1,7 @@
 import EmojiPicker, { Emoji, EmojiStyle, Theme as EmojiTheme } from "emoji-picker-react";
 
+import styles from "./emoji.module.scss";
+
 import { ModelType } from "../store";
 
 import BotIconDefault from "../icons/llm-icons/default.svg";
@@ -28,13 +30,11 @@ export function getEmojiUrl(unified: string, style: EmojiStyle) {
 export function AvatarPicker(props: { onEmojiClick: (emojiId: string) => void }) {
   return (
     <EmojiPicker
-      width={"100%"}
+      width="100%"
       lazyLoadEmojis
       theme={EmojiTheme.AUTO}
       getEmojiUrl={getEmojiUrl}
-      onEmojiClick={(e) => {
-        props.onEmojiClick(e.unified);
-      }}
+      onEmojiClick={(e) => props.onEmojiClick(e.unified)}
     />
   );
 }
@@ -88,12 +88,16 @@ export function Avatar(props: { model?: ModelType; avatar?: string }) {
 
     return (
       <div className="no-dark">
-        <LlmIcon className="user-avatar" width={30} height={30} />
+        <LlmIcon className={styles["user-avatar"]} width={30} height={30} />
       </div>
     );
   }
 
-  return <div className="user-avatar">{props.avatar && <EmojiAvatar avatar={props.avatar} />}</div>;
+  return (
+    <div className={styles["user-avatar"]}>
+      {props.avatar && <EmojiAvatar avatar={props.avatar} />}
+    </div>
+  );
 }
 
 export function EmojiAvatar(props: { avatar: string; size?: number }) {

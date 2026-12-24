@@ -61,6 +61,14 @@
   }
 }
 
+.reply-placeholder {
+  display: inline-flex;
+  justify-self: start;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--second);
+}
+
 .graph-editor-row textarea.graph-editor-content-active {
   grid-column: 1 / -1;
   min-height: calc(5 * 1.45em + 22px);

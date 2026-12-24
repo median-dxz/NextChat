@@ -1,5 +1,5 @@
 .graph-editor-dialog {
-  width: min(92vw, 900px);
+  --modal-width: min(92vw, 900px);
   overflow: hidden;
   --modal-padding: 16px;
 }
@@ -29,10 +29,6 @@
 }
 
 @media only screen and (max-width: 600px) {
-  .graph-editor-dialog {
-    width: 100vw;
-  }
-
   .graph-editor-topic-row {
     gap: 10px;
 

@@ -1,10 +1,7 @@
 .branch-selector-dialog {
-  width: min(92vw, 520px);
+  --modal-width: min(92vw, 520px);
   --modal-padding: 16px;
-}
-
-.branch-selector-dialog-content {
-  max-height: 52vh !important;
+  --modal-content-max-height: 52vh;
 }
 
 .branch-selector-level {
@@ -74,11 +71,5 @@
     white-space: nowrap;
     font-size: 13px;
     font-weight: 500;
-  }
-}
-
-@media only screen and (max-width: 600px) {
-  .branch-selector-dialog {
-    width: 100vw;
   }
 }

@@ -1,10 +1,7 @@
 .node-viewer-dialog {
-  width: min(92vw, 680px);
+  --modal-width: min(92vw, 680px);
   --modal-padding: 16px;
-}
-
-.node-viewer-dialog-content {
-  max-height: 62vh !important;
+  --modal-content-max-height: 62vh;
 }
 
 .node-viewer-dialog[data-maximized="true"] {
@@ -209,10 +206,4 @@
   gap: 8px;
   padding: 8px 10px;
   border-top: var(--border-in-light);
-}
-
-@media only screen and (max-width: 600px) {
-  .node-viewer-dialog {
-    width: 100vw;
-  }
 }

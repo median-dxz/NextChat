@@ -1,20 +1,21 @@
-import DeleteIcon from "../icons/delete.svg";
-
-import styles from "./home.module.scss";
-import { DragDropContext, Droppable, Draggable, OnDragEndResponder } from "@hello-pangea/dnd";
-
-import { useChatStore } from "../store";
-
-import Locale from "../locales";
-import { useLocation, useNavigate } from "react-router";
-import { Path } from "../constant";
-import { MaskAvatar } from "./mask";
-import { Mask } from "../store/mask";
-import { useRef, useEffect } from "react";
-import { showConfirm } from "./ui-lib";
-import { useMobileScreen } from "../utils";
+import { Button } from "@base-ui/react/button";
+import { DragDropContext, Draggable, Droppable, OnDragEndResponder } from "@hello-pangea/dnd";
 import clsx from "clsx";
+import { useEffect, useRef } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { useShallow } from "zustand/shallow";
+
+import DeleteIcon from "../icons/delete.svg";
+import styles from "./home.module.scss";
+
+import { Path } from "../constant";
+import Locale from "../locales";
+import { useChatStore } from "../store";
+import { useMobileScreen } from "../utils";
+import { useConfirm } from "./overlay-confirm";
+
+import { Mask } from "../store/mask";
+import { MaskAvatar } from "./mask";
 
 export function ChatItem(props: {
   onClick?: () => void;
@@ -74,16 +75,17 @@ export function ChatItem(props: {
             </>
           )}
 
-          <div
+          <Button
+            nativeButton={false}
+            render={<div />}
             className={styles["chat-item-delete"]}
-            onClickCapture={(e) => {
-              props.onDelete?.();
-              e.preventDefault();
+            onClick={(e) => {
               e.stopPropagation();
+              props.onDelete?.();
             }}
           >
             <DeleteIcon />
-          </div>
+          </Button>
         </div>
       )}
     </Draggable>
@@ -100,6 +102,8 @@ export function ChatList(props: { narrow?: boolean }) {
     ]),
   );
   const chatStore = useChatStore();
+  const confirm = useConfirm();
+
   const navigate = useNavigate();
   const isMobileScreen = useMobileScreen();
 
@@ -135,12 +139,12 @@ export function ChatList(props: { narrow?: boolean }) {
                   selectSession(i);
                 }}
                 onDelete={async () => {
-                  if (
-                    (!props.narrow && !isMobileScreen) ||
-                    (await showConfirm(Locale.Home.DeleteChat))
-                  ) {
-                    chatStore.deleteSession(i);
+                  if (props.narrow || isMobileScreen) {
+                    const confirmed = await confirm(Locale.Home.DeleteChat);
+                    if (!confirmed) return;
                   }
+
+                  chatStore.deleteSession(item.id);
                 }}
                 narrow={props.narrow}
                 mask={item.mask}

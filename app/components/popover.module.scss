@@ -1,0 +1,29 @@
+@use "../styles/animation.scss";
+
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-popover);
+  pointer-events: none;
+}
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(5px);
+  pointer-events: auto;
+}
+
+.popup {
+  max-width: calc(100vw - 20px);
+  outline: none;
+  pointer-events: auto;
+  animation: slide-in 0.3s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popup {
+    animation: none;
+  }
+}

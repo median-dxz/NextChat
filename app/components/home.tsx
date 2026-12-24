@@ -13,6 +13,8 @@ import { getCSSVar, useMobileScreen } from "../utils";
 import dynamic from "next/dynamic";
 import { Path, SlotID } from "../constant";
 import { ErrorBoundary } from "./error";
+import { ToastProvider } from "./overlay-toast";
+import { ConfirmProvider } from "./overlay-confirm";
 
 import { getISOLang, getLang } from "../locales";
 
@@ -244,10 +246,14 @@ export function Home() {
   }
 
   return (
-    <ErrorBoundary>
-      <Router>
-        <Screen />
-      </Router>
-    </ErrorBoundary>
+    <Router>
+      <ToastProvider>
+        <ConfirmProvider>
+          <ErrorBoundary>
+            <Screen />
+          </ErrorBoundary>
+        </ConfirmProvider>
+      </ToastProvider>
+    </Router>
   );
 }

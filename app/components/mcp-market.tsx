@@ -1,3 +1,8 @@
+import { Dialog } from "@base-ui/react/dialog";
+import { useModalState } from "./use-modal-state";
+
+import { toastManager } from "./overlay-toast";
+import { Modal, DialogSurface } from "./modal";
 import { IconButton } from "./button";
 import { ErrorBoundary } from "./error";
 import styles from "./mcp-market.module.scss";
@@ -8,7 +13,7 @@ import DeleteIcon from "../icons/delete.svg";
 import RestartIcon from "../icons/reload.svg";
 import EyeIcon from "../icons/eye.svg";
 import GithubIcon from "../icons/github.svg";
-import { List, ListItem, Modal, showToast } from "./ui-lib";
+import { List, ListItem } from "./ui-lib";
 import { useNavigate } from "react-router";
 import { useEffect, useState } from "react";
 import {
@@ -38,16 +43,26 @@ interface ConfigProperty {
   description?: string;
   required?: boolean;
   minItems?: number;
+  itemLabel?: string;
+  addButtonText?: string;
 }
 
 export function McpMarketPage() {
+  const serverConfig = useModalState<{ preset: PresetServer; config?: ServerConfig }>();
+  const serverTools = useModalState<{ serverId: string }>();
+
+  const openServerConfig = (serverId: string) => {
+    const preset = presetServers.find((server) => server.id === serverId)!;
+    serverConfig.show({
+      preset: preset,
+      config: config?.mcpServers[serverId],
+    });
+  };
+
   const navigate = useNavigate();
   const [mcpEnabled, setMcpEnabled] = useState(false);
   const [searchText, setSearchText] = useState("");
-  const [userConfig, setUserConfig] = useState<Record<string, any>>({});
-  const [editingServerId, setEditingServerId] = useState<string | undefined>();
-  const [tools, setTools] = useState<ListToolsResponse["tools"] | null>(null);
-  const [viewingServerId, setViewingServerId] = useState<string | undefined>();
+
   const [isLoading, setIsLoading] = useState(false);
   const [config, setConfig] = useState<McpConfigData>();
   const [clientStatuses, setClientStatuses] = useState<Record<string, ServerStatusResponse>>({});
@@ -98,7 +113,7 @@ export function McpMarketPage() {
         setPresetServers(data?.data ?? []);
       } catch (error) {
         console.error("Failed to load preset servers:", error);
-        showToast("Failed to load preset servers");
+        toastManager.add({ title: "Failed to load preset servers" });
       } finally {
         setLoadingPresets(false);
       }
@@ -120,7 +135,7 @@ export function McpMarketPage() {
         setClientStatuses(statuses);
       } catch (error) {
         console.error("Failed to load initial state:", error);
-        showToast("Failed to load initial state");
+        toastManager.add({ title: "Failed to load initial state" });
       } finally {
         setIsLoading(false);
       }
@@ -128,102 +143,11 @@ export function McpMarketPage() {
     loadInitialState();
   }, [mcpEnabled]);
 
-  // 加载当前编辑服务器的配置
-  useEffect(() => {
-    if (!editingServerId || !config) return;
-    const currentConfig = config.mcpServers[editingServerId];
-    if (currentConfig) {
-      // 从当前配置中提取用户配置
-      const preset = presetServers.find((s) => s.id === editingServerId);
-      if (preset?.configSchema) {
-        const userConfig: Record<string, any> = {};
-        Object.entries(preset.argsMapping || {}).forEach(([key, mapping]) => {
-          if (mapping.type === "spread") {
-            // For spread types, extract the array from args.
-            const startPos = mapping.position ?? 0;
-            userConfig[key] = currentConfig.args.slice(startPos);
-          } else if (mapping.type === "single") {
-            // For single types, get a single value
-            userConfig[key] = currentConfig.args[mapping.position ?? 0];
-          } else if (mapping.type === "env" && mapping.key && currentConfig.env) {
-            // For env types, get values from environment variables
-            userConfig[key] = currentConfig.env[mapping.key];
-          }
-        });
-        // Switching editor records intentionally resets its controlled form.
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setUserConfig(userConfig);
-      }
-    } else {
-      setUserConfig({});
-    }
-  }, [editingServerId, config, presetServers]);
-
-  if (!mcpEnabled) {
-    return null;
-  }
+  if (!mcpEnabled) return null;
 
   // 检查服务器是否已添加
   const isServerAdded = (id: string) => {
     return id in (config?.mcpServers ?? {});
-  };
-
-  // 保存服务器配置
-  const saveServerConfig = async () => {
-    const preset = presetServers.find((s) => s.id === editingServerId);
-    if (!preset || !preset.configSchema || !editingServerId) return;
-
-    const savingServerId = editingServerId;
-    setEditingServerId(undefined);
-
-    try {
-      updateLoadingState(savingServerId, "Updating configuration...");
-      // 构建服务器配置
-      const args = [...preset.baseArgs];
-      const env: Record<string, string> = {};
-
-      Object.entries(preset.argsMapping || {}).forEach(([key, mapping]) => {
-        const value = userConfig[key];
-        if (mapping.type === "spread" && Array.isArray(value)) {
-          const pos = mapping.position ?? 0;
-          args.splice(pos, 0, ...value);
-        } else if (mapping.type === "single" && mapping.position !== undefined) {
-          args[mapping.position] = value;
-        } else if (mapping.type === "env" && mapping.key && typeof value === "string") {
-          env[mapping.key] = value;
-        }
-      });
-
-      const serverConfig: ServerConfig = {
-        command: preset.command,
-        args,
-        ...(Object.keys(env).length > 0 ? { env } : {}),
-      };
-
-      const newConfig = await addMcpServer(savingServerId, serverConfig);
-      setConfig(newConfig);
-      showToast("Server configuration updated successfully");
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "Failed to save configuration");
-    } finally {
-      updateLoadingState(savingServerId, null);
-    }
-  };
-
-  // 获取服务器支持的 Tools
-  const loadTools = async (id: string) => {
-    try {
-      const result = await getClientTools(id);
-      if (result) {
-        setTools(result);
-      } else {
-        throw new Error("Failed to load tools");
-      }
-    } catch (error) {
-      showToast("Failed to load tools");
-      console.error(error);
-      setTools(null);
-    }
   };
 
   // 更新加载状态的辅助函数
@@ -235,6 +159,20 @@ export function McpMarketPage() {
       }
       return { ...prev, [id]: message };
     });
+  };
+
+  const saveServerConfig = async (id: string, config: ServerConfig) => {
+    updateLoadingState(id, "Updating configuration...");
+    try {
+      setConfig(await addMcpServer(id, config));
+      toastManager.add({ title: "Server configuration updated successfully" });
+    } catch (error) {
+      toastManager.add({
+        title: error instanceof Error ? error.message : "Failed to save configuration",
+      });
+    } finally {
+      updateLoadingState(id, null);
+    }
   };
 
   // 修改添加服务器函数
@@ -259,8 +197,7 @@ export function McpMarketPage() {
       }
     } else {
       // 如果需要配置，打开配置对话框
-      setEditingServerId(preset.id);
-      setUserConfig({});
+      openServerConfig(preset.id);
     }
   };
 
@@ -270,9 +207,9 @@ export function McpMarketPage() {
       updateLoadingState(id, "Stopping server...");
       const newConfig = await pauseMcpServer(id);
       setConfig(newConfig);
-      showToast("Server stopped successfully");
+      toastManager.add({ title: "Server stopped successfully" });
     } catch (error) {
-      showToast("Failed to stop server");
+      toastManager.add({ title: "Failed to stop server" });
       console.error(error);
     } finally {
       updateLoadingState(id, null);
@@ -285,9 +222,9 @@ export function McpMarketPage() {
       updateLoadingState(id, "Starting server...");
       await resumeMcpServer(id);
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : "Failed to start server, please check logs",
-      );
+      toastManager.add({
+        title: error instanceof Error ? error.message : "Failed to start server, please check logs",
+      });
       console.error(error);
     } finally {
       updateLoadingState(id, null);
@@ -300,9 +237,9 @@ export function McpMarketPage() {
       updateLoadingState("all", "Restarting all servers...");
       const newConfig = await restartAllClients();
       setConfig(newConfig);
-      showToast("Restarting all clients");
+      toastManager.add({ title: "Restarting all clients" });
     } catch (error) {
-      showToast("Failed to restart clients");
+      toastManager.add({ title: "Failed to restart clients" });
       console.error(error);
     } finally {
       updateLoadingState("all", null);
@@ -310,78 +247,9 @@ export function McpMarketPage() {
   };
 
   // Render configuration form
-  const renderConfigForm = () => {
-    const preset = presetServers.find((s) => s.id === editingServerId);
-    if (!preset?.configSchema) return null;
-
-    return Object.entries(preset.configSchema.properties).map(
-      ([key, prop]: [string, ConfigProperty]) => {
-        if (prop.type === "array") {
-          const currentValue = userConfig[key as keyof typeof userConfig] || [];
-          const itemLabel = (prop as any).itemLabel || key;
-          const addButtonText = (prop as any).addButtonText || `Add ${itemLabel}`;
-
-          return (
-            <ListItem key={key} title={key} subTitle={prop.description} vertical>
-              <div className={styles["path-list"]}>
-                {(currentValue as string[]).map((value: string, index: number) => (
-                  <div key={index} className={styles["path-item"]}>
-                    <input
-                      type="text"
-                      value={value}
-                      placeholder={`${itemLabel} ${index + 1}`}
-                      onChange={(e) => {
-                        const newValue = [...currentValue] as string[];
-                        newValue[index] = e.target.value;
-                        setUserConfig({ ...userConfig, [key]: newValue });
-                      }}
-                    />
-                    <IconButton
-                      icon={<DeleteIcon />}
-                      className={styles["delete-button"]}
-                      onClick={() => {
-                        const newValue = [...currentValue] as string[];
-                        newValue.splice(index, 1);
-                        setUserConfig({ ...userConfig, [key]: newValue });
-                      }}
-                    />
-                  </div>
-                ))}
-                <IconButton
-                  icon={<AddIcon />}
-                  text={addButtonText}
-                  className={styles["add-button"]}
-                  onClick={() => {
-                    const newValue = [...currentValue, ""] as string[];
-                    setUserConfig({ ...userConfig, [key]: newValue });
-                  }}
-                />
-              </div>
-            </ListItem>
-          );
-        } else if (prop.type === "string") {
-          const currentValue = userConfig[key as keyof typeof userConfig] || "";
-          return (
-            <ListItem key={key} title={key} subTitle={prop.description}>
-              <input
-                aria-label={key}
-                type="text"
-                value={currentValue}
-                placeholder={`Enter ${key}`}
-                onChange={(e) => {
-                  setUserConfig({ ...userConfig, [key]: e.target.value });
-                }}
-              />
-            </ListItem>
-          );
-        }
-        return null;
-      },
-    );
-  };
 
   const checkServerStatus = (clientId: string) => {
-    return clientStatuses[clientId] || { status: "undefined", errorMsg: null };
+    return clientStatuses[clientId] ?? { status: "undefined", errorMsg: null };
   };
 
   const getServerStatusDisplay = (clientId: string) => {
@@ -537,7 +405,7 @@ export function McpMarketPage() {
                     <IconButton
                       icon={<EditIcon />}
                       text="Configure"
-                      onClick={() => setEditingServerId(server.id)}
+                      onClick={() => openServerConfig(server.id)}
                       disabled={isLoading}
                     />
                   )}
@@ -562,8 +430,7 @@ export function McpMarketPage() {
                         icon={<EyeIcon />}
                         text="Tools"
                         onClick={async () => {
-                          setViewingServerId(server.id);
-                          await loadTools(server.id);
+                          serverTools.show({ serverId: server.id });
                         }}
                         disabled={isLoading || checkServerStatus(server.id).status === "error"}
                       />
@@ -580,6 +447,7 @@ export function McpMarketPage() {
                 <IconButton
                   icon={<AddIcon />}
                   text="Add"
+
                   onClick={() => addServer(server)}
                   disabled={isLoading}
                 />
@@ -634,65 +502,209 @@ export function McpMarketPage() {
 
           <div className={styles["server-list"]}>{renderServerList()}</div>
         </div>
+      </div>
 
-        {/*编辑服务器配置*/}
-        {editingServerId && (
-          <div className="modal-mask">
-            <Modal
-              title={`Configure Server - ${editingServerId}`}
-              onClose={() => !isLoading && setEditingServerId(undefined)}
-              actions={[
-                <IconButton
-                  key="cancel"
-                  text="Cancel"
-                  onClick={() => setEditingServerId(undefined)}
-                  disabled={isLoading}
-                />,
-                <IconButton
-                  key="confirm"
-                  text="Save"
-                  type="primary"
-                  onClick={saveServerConfig}
-                  disabled={isLoading}
-                />,
-              ]}
-            >
-              <List>{renderConfigForm()}</List>
-            </Modal>
-          </div>
+      <Modal {...serverConfig.modalProps}>
+        {serverConfig.data && (
+          <ServerConfigDialog {...serverConfig.data} onSave={saveServerConfig} />
         )}
+      </Modal>
+      <Modal {...serverTools.modalProps}>
+        {serverTools.data && <ServerToolsDialog {...serverTools.data} />}
+      </Modal>
+    </ErrorBoundary>
+  );
+}
 
-        {viewingServerId && (
-          <div className="modal-mask">
-            <Modal
-              title={`Server Details - ${viewingServerId}`}
-              onClose={() => setViewingServerId(undefined)}
-              actions={[
+function ServerConfigDialog({
+  preset,
+  config,
+  onSave,
+}: {
+  preset: PresetServer;
+  config?: ServerConfig;
+  onSave: (id: string, config: ServerConfig) => Promise<void>;
+}) {
+  const editingServerId = preset.id;
+
+  const [userConfig, setUserConfig] = useState<Record<string, unknown>>(() => {
+    const currentConfig = config;
+    if (!currentConfig) return {};
+
+    const userConfig: Record<string, unknown> = {};
+    Object.entries(preset.argsMapping ?? {}).forEach(([key, mapping]) => {
+      const position = mapping.position ?? 0;
+      if (mapping.type === "spread") {
+        userConfig[key] = currentConfig.args.slice(position);
+      } else if (mapping.type === "single") {
+        userConfig[key] = currentConfig.args[position];
+      } else if (mapping.type === "env" && mapping.key) {
+        userConfig[key] = currentConfig.env?.[mapping.key];
+      }
+    });
+
+    return userConfig;
+  });
+
+  const save = () => {
+    if (!preset.configSchema || !preset.id) return false;
+
+    const args = [...preset.baseArgs];
+    const env: Record<string, string> = {};
+
+    Object.entries(preset.argsMapping ?? {}).forEach(([key, mapping]) => {
+      const value = userConfig[key];
+      if (mapping.type === "spread" && Array.isArray(value)) {
+        args.splice(mapping.position ?? 0, 0, ...value);
+      } else if (mapping.type === "single" && mapping.position !== undefined) {
+        args[mapping.position] = value as string;
+      } else if (mapping.type === "env" && mapping.key && typeof value === "string") {
+        env[mapping.key] = value;
+      }
+    });
+
+    void onSave(preset.id, {
+      command: preset.command,
+      args,
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+    });
+
+    return true;
+  };
+
+  const renderConfigForm = () => {
+    if (!preset?.configSchema) return null;
+
+    return Object.entries(preset.configSchema.properties).map(
+      ([key, prop]: [string, ConfigProperty]) => {
+        if (prop.type === "array") {
+          const currentValue: string[] = Array.isArray(userConfig[key]) ? userConfig[key] : [];
+          const itemLabel = prop.itemLabel ?? key;
+          const addButtonText = prop.addButtonText ?? `Add ${itemLabel}`;
+
+          return (
+            <ListItem key={key} title={key} subTitle={prop.description} vertical>
+              <div className={styles["path-list"]}>
+                {currentValue.map((value, index) => (
+                  <div key={index} className={styles["path-item"]}>
+                    <input
+                      type="text"
+                      value={value}
+                      placeholder={`${itemLabel} ${index + 1}`}
+                      onChange={(e) => {
+                        const newValue = [...currentValue];
+                        newValue[index] = e.target.value;
+                        setUserConfig({ ...userConfig, [key]: newValue });
+                      }}
+                    />
+                    <IconButton
+                      icon={<DeleteIcon />}
+                      className={styles["delete-button"]}
+                      onClick={() => {
+                        const newValue = [...currentValue];
+                        newValue.splice(index, 1);
+                        setUserConfig({ ...userConfig, [key]: newValue });
+                      }}
+                    />
+                  </div>
+                ))}
                 <IconButton
-                  key="close"
-                  text="Close"
-                  onClick={() => setViewingServerId(undefined)}
-                />,
-              ]}
-            >
-              <div className={styles["tools-list"]}>
-                {isLoading ? (
-                  <div>Loading...</div>
-                ) : tools?.tools ? (
-                  tools.tools.map((tool: ListToolsResponse["tools"], index: number) => (
-                    <div key={index} className={styles["tool-item"]}>
-                      <div className={styles["tool-name"]}>{tool.name}</div>
-                      <div className={styles["tool-description"]}>{tool.description}</div>
-                    </div>
-                  ))
-                ) : (
-                  <div>No tools available</div>
-                )}
+                  icon={<AddIcon />}
+                  text={addButtonText}
+                  className={styles["add-button"]}
+                  onClick={() => {
+                    const newValue = [...currentValue, ""];
+                    setUserConfig({ ...userConfig, [key]: newValue });
+                  }}
+                />
               </div>
-            </Modal>
-          </div>
+            </ListItem>
+          );
+        } else if (prop.type === "string") {
+          const currentValue: string = typeof userConfig[key] === "string" ? userConfig[key] : "";
+          return (
+            <ListItem key={key} title={key} subTitle={prop.description}>
+              <input
+                aria-label={key}
+                type="text"
+                value={currentValue}
+                placeholder={`Enter ${key}`}
+                onChange={(e) => {
+                  setUserConfig({ ...userConfig, [key]: e.target.value });
+                }}
+              />
+            </ListItem>
+          );
+        }
+        return null;
+      },
+    );
+  };
+  return (
+    <DialogSurface
+      title={`Configure Server - ${editingServerId}`}
+      actions={[
+        <IconButton key="cancel" text="Cancel" render={<Dialog.Close />} />,
+        <IconButton
+          key="confirm"
+          text="Save"
+          type="primary"
+          render={
+            <Dialog.Close
+              onClick={(event) => {
+                if (!save()) event.preventBaseUIHandler();
+              }}
+            />
+          }
+        />,
+      ]}
+    >
+      <List>{renderConfigForm()}</List>
+    </DialogSurface>
+  );
+}
+
+function ServerToolsDialog({ serverId }: { serverId: string }) {
+  const [tools, setTools] = useState<ListToolsResponse["tools"] | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    getClientTools(serverId)
+      .then((result) => {
+        if (active) setTools(result);
+      })
+      .catch((error) => {
+        console.error(error);
+        if (active) toastManager.add({ title: "Failed to load tools" });
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [serverId]);
+
+  return (
+    <DialogSurface
+      title={`Server Details - ${serverId}`}
+      actions={[<IconButton key="onClose" text="Close" render={<Dialog.Close />} />]}
+    >
+      <div className={styles["tools-list"]}>
+        {isLoading ? (
+          <div>Loading...</div>
+        ) : tools?.tools ? (
+          tools.tools.map((tool: ListToolsResponse["tools"], index: number) => (
+            <div key={index} className={styles["tool-item"]}>
+              <div className={styles["tool-name"]}>{tool.name}</div>
+              <div className={styles["tool-description"]}>{tool.description}</div>
+            </div>
+          ))
+        ) : (
+          <div>No tools available</div>
         )}
       </div>
-    </ErrorBoundary>
+    </DialogSurface>
   );
 }

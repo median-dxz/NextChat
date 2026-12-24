@@ -19,7 +19,7 @@ import ar from "./ar";
 import bn from "./bn";
 import sk from "./sk";
 import { merge } from "../utils/merge";
-import { safeLocalStorage } from "@/app/utils";
+import { safeLocalStorage } from "../utils/local-storage";
 
 import type { LocaleType } from "./en";
 export type { LocaleType, PartialLocaleType } from "./en";

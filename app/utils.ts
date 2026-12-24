@@ -1,3 +1,4 @@
+import { toastManager } from "./components/overlay-toast";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
@@ -6,7 +7,6 @@ import { useEffect, useState } from "react";
 
 import type { Conversation } from "@/app/utils/conversation";
 
-import { showToast } from "./components/ui-lib";
 import {
   EXCLUDE_VISION_MODEL_REGEXES,
   REQUEST_TIMEOUT_MS,
@@ -39,7 +39,7 @@ export async function copyToClipboard(text: string) {
       await navigator.clipboard.writeText(text);
     }
 
-    showToast(Locale.Copy.Success);
+    toastManager.add({ title: Locale.Copy.Success });
   } catch (error) {
     const textArea = document.createElement("textarea");
     textArea.value = text;
@@ -48,9 +48,9 @@ export async function copyToClipboard(text: string) {
     textArea.select();
     try {
       document.execCommand("copy");
-      showToast(Locale.Copy.Success);
+      toastManager.add({ title: Locale.Copy.Success });
     } catch (error) {
-      showToast(Locale.Copy.Failed);
+      toastManager.add({ title: Locale.Copy.Failed });
     }
     document.body.removeChild(textArea);
   }
@@ -75,12 +75,12 @@ export async function downloadAs(text: string, filename: string) {
     if (result !== null) {
       try {
         await writeTextFile(result, text);
-        showToast(Locale.Download.Success);
+        toastManager.add({ title: Locale.Download.Success });
       } catch (error) {
-        showToast(Locale.Download.Failed);
+        toastManager.add({ title: Locale.Download.Failed });
       }
     } else {
-      showToast(Locale.Download.Failed);
+      toastManager.add({ title: Locale.Download.Failed });
     }
   } else {
     const element = document.createElement("a");
@@ -334,63 +334,7 @@ export function adapter(config: Record<string, unknown>) {
   });
 }
 
-export function safeLocalStorage(): {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem: (key: string) => void;
-  clear: () => void;
-} {
-  let storage: Storage | null;
-
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      storage = window.localStorage;
-    } else {
-      storage = null;
-    }
-  } catch (e) {
-    console.error("localStorage is not available:", e);
-    storage = null;
-  }
-
-  return {
-    getItem(key: string): string | null {
-      if (storage) {
-        return storage.getItem(key);
-      } else {
-        console.warn(
-          `Attempted to get item "${key}" from localStorage, but localStorage is not available.`,
-        );
-        return null;
-      }
-    },
-    setItem(key: string, value: string): void {
-      if (storage) {
-        storage.setItem(key, value);
-      } else {
-        console.warn(
-          `Attempted to set item "${key}" in localStorage, but localStorage is not available.`,
-        );
-      }
-    },
-    removeItem(key: string): void {
-      if (storage) {
-        storage.removeItem(key);
-      } else {
-        console.warn(
-          `Attempted to remove item "${key}" from localStorage, but localStorage is not available.`,
-        );
-      }
-    },
-    clear(): void {
-      if (storage) {
-        storage.clear();
-      } else {
-        console.warn("Attempted to clear localStorage, but localStorage is not available.");
-      }
-    },
-  };
-}
+export { safeLocalStorage } from "./utils/local-storage";
 
 export function getOperationId(operation: { operationId?: string; method: string; path: string }) {
   // pattern '^[a-zA-Z0-9_-]+$'
@@ -407,11 +351,11 @@ export async function clientUpdate() {
     const update = await check();
     if (update?.available) {
       await update.downloadAndInstall();
-      showToast(Locale.Settings.Update.Success);
+      toastManager.add({ title: Locale.Settings.Update.Success });
     }
   } catch (e) {
     console.error("[Check Update Error]", e);
-    showToast(Locale.Settings.Update.Failed);
+    toastManager.add({ title: Locale.Settings.Update.Failed });
   }
 }
 
