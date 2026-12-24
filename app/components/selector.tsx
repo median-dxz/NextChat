@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
@@ -20,15 +20,8 @@ interface Selection<T extends string> {
   onSelection(selection: T[]): void;
 }
 
-export function useSelector(scopeKey?: string) {
+export function useSelector() {
   const [handle] = useState(() => Dialog.createHandle<Selection<string>>());
-
-  useEffect(
-    () => () => {
-      if (handle.isOpen) handle.close();
-    },
-    [scopeKey, handle],
-  );
 
   const select = useCallback(
     <T extends string>(selection: Selection<T>) =>

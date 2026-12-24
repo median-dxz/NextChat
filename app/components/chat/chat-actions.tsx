@@ -92,7 +92,7 @@ export function ChatActions(props: {
   const chatStore = useChatStore();
   const pluginStore = usePluginStore();
   const session = chatStore.currentSession();
-  const { select, dialogProps: selectorProps } = useSelector(session.id);
+  const { select, dialogProps: selectorProps } = useSelector();
   const cursorNode = session.messages.find((message) => message.id === session.activeCursorId);
 
   // stop all responses
