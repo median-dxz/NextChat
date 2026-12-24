@@ -1,5 +1,3 @@
-import OpenAPIClientAxios from "openapi-client-axios";
-import * as yaml from "js-yaml";
 import { useModalState } from "./use-modal-state";
 import { Dialog } from "@base-ui/react/dialog";
 import { useConfirm } from "./overlay-confirm";
@@ -160,15 +158,8 @@ function PluginEditor({ id, ...modal }: { id?: string } & ModalProps) {
   const applyContent = (content: string) => {
     if (content === usePluginStore.getState().get(id).content) return true;
     try {
-      const api = new OpenAPIClientAxios({
-        definition: yaml.load(content) as any,
-      });
-      api.initSync();
       pluginStore.updatePlugin(editingPlugin.id, (plugin) => {
         plugin.content = content;
-        const tool = FunctionToolService.add(plugin, true);
-        plugin.title = tool.api.definition.info.title;
-        plugin.version = tool.api.definition.info.version;
       });
       return true;
     } catch (e) {

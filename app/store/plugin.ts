@@ -32,112 +32,118 @@ type FunctionToolServiceItem = {
   funcs: Record<string, Function>;
 };
 
-export const FunctionToolService = {
-  tools: {} as Record<string, FunctionToolServiceItem>,
-  add(plugin: Plugin, replace = false) {
-    if (!replace && this.tools[plugin.id]) return this.tools[plugin.id];
-    const headerName = (
-      plugin?.authType == "custom" ? plugin?.authHeader : "Authorization"
-    ) as string;
-    const tokenValue =
-      plugin?.authType == "basic"
-        ? `Basic ${plugin?.authToken}`
-        : plugin?.authType == "bearer"
-          ? `Bearer ${plugin?.authToken}`
-          : plugin?.authToken;
-    const authLocation = plugin?.authLocation || "header";
-    const definition = yaml.load(plugin.content) as any;
-    const serverURL = definition?.servers?.[0]?.url;
-    const baseURL = !isApp ? "/api/proxy" : serverURL;
-    const headers: Record<string, string | undefined> = {
-      "X-Base-URL": !isApp ? serverURL : undefined,
-    };
-    if (authLocation == "header") {
-      headers[headerName] = tokenValue;
+function buildTools(plugin: Plugin): FunctionToolServiceItem {
+  const headerName = (
+    plugin?.authType == "custom" ? plugin?.authHeader : "Authorization"
+  ) as string;
+  const tokenValue =
+    plugin?.authType == "basic"
+      ? `Basic ${plugin?.authToken}`
+      : plugin?.authType == "bearer"
+        ? `Bearer ${plugin?.authToken}`
+        : plugin?.authToken;
+  const authLocation = plugin?.authLocation || "header";
+  const definition = yaml.load(plugin.content) as any;
+  const serverURL = definition?.servers?.[0]?.url;
+  const baseURL = !isApp ? "/api/proxy" : serverURL;
+  const headers: Record<string, string | undefined> = {
+    "X-Base-URL": !isApp ? serverURL : undefined,
+  };
+  if (authLocation == "header") {
+    headers[headerName] = tokenValue;
+  }
+  // try using openaiApiKey for Dalle3 Plugin.
+  if (!tokenValue && plugin.id === "dalle3") {
+    const openaiApiKey = useAccessStore.getState().openaiApiKey;
+    if (openaiApiKey) {
+      headers[headerName] = `Bearer ${openaiApiKey}`;
     }
-    // try using openaiApiKey for Dalle3 Plugin.
-    if (!tokenValue && plugin.id === "dalle3") {
-      const openaiApiKey = useAccessStore.getState().openaiApiKey;
-      if (openaiApiKey) {
-        headers[headerName] = `Bearer ${openaiApiKey}`;
+  }
+  const api = new OpenAPIClientAxios({
+    definition,
+    axiosConfigDefaults: {
+      adapter: (window.__TAURI__ ? adapter : ["xhr"]) as any,
+      baseURL,
+      headers,
+    },
+  });
+  api.initSync();
+  const { title, version } = api.definition.info;
+  if (typeof title !== "string" || typeof version !== "string")
+    throw Error("Plugin schema must provide info.title and info.version");
+  const operations = api.getOperations();
+  return {
+    api,
+    length: operations.length,
+    tools: operations.map((o) => {
+      // @ts-ignore
+      const parameters = o?.requestBody?.content["application/json"]?.schema || {
+        type: "object",
+        properties: {},
+      };
+      if (!parameters["required"]) {
+        parameters["required"] = [];
       }
-    }
-    const api = new OpenAPIClientAxios({
-      definition: yaml.load(plugin.content) as any,
-      axiosConfigDefaults: {
-        adapter: (window.__TAURI__ ? adapter : ["xhr"]) as any,
-        baseURL,
-        headers,
-      },
-    });
-    try {
-      api.initSync();
-    } catch (e) {}
-    const operations = api.getOperations();
-    return (this.tools[plugin.id] = {
-      api,
-      length: operations.length,
-      tools: operations.map((o) => {
-        // @ts-ignore
-        const parameters = o?.requestBody?.content["application/json"]?.schema || {
-          type: "object",
-          properties: {},
-        };
-        if (!parameters["required"]) {
-          parameters["required"] = [];
-        }
+      if (o.parameters instanceof Array) {
+        o.parameters.forEach((p) => {
+          // @ts-ignore
+          if (p?.in == "query" || p?.in == "path") {
+            // const name = `${p.in}__${p.name}`
+            // @ts-ignore
+            const name = p?.name;
+            parameters["properties"][name] = {
+              // @ts-ignore
+              type: p.schema.type,
+              // @ts-ignore
+              description: p.description,
+            };
+            // @ts-ignore
+            if (p.required) {
+              parameters["required"].push(name);
+            }
+          }
+        });
+      }
+      return {
+        type: "function",
+        function: {
+          name: getOperationId(o),
+          description: o.description || o.summary,
+          parameters: parameters,
+        },
+      } as FunctionToolItem;
+    }),
+    funcs: operations.reduce((s, o) => {
+      // @ts-ignore
+      s[getOperationId(o)] = function (args) {
+        const parameters: Record<string, any> = {};
         if (o.parameters instanceof Array) {
           o.parameters.forEach((p) => {
             // @ts-ignore
-            if (p?.in == "query" || p?.in == "path") {
-              // const name = `${p.in}__${p.name}`
-              // @ts-ignore
-              const name = p?.name;
-              parameters["properties"][name] = {
-                // @ts-ignore
-                type: p.schema.type,
-                // @ts-ignore
-                description: p.description,
-              };
-              // @ts-ignore
-              if (p.required) {
-                parameters["required"].push(name);
-              }
-            }
+            parameters[p?.name] = args[p?.name];
+            // @ts-ignore
+            delete args[p?.name];
           });
         }
-        return {
-          type: "function",
-          function: {
-            name: getOperationId(o),
-            description: o.description || o.summary,
-            parameters: parameters,
-          },
-        } as FunctionToolItem;
-      }),
-      funcs: operations.reduce((s, o) => {
-        // @ts-ignore
-        s[getOperationId(o)] = function (args) {
-          const parameters: Record<string, any> = {};
-          if (o.parameters instanceof Array) {
-            o.parameters.forEach((p) => {
-              // @ts-ignore
-              parameters[p?.name] = args[p?.name];
-              // @ts-ignore
-              delete args[p?.name];
-            });
-          }
-          if (authLocation == "query") {
-            parameters[headerName] = tokenValue;
-          } else if (authLocation == "body") {
-            args[headerName] = tokenValue;
-          }
-          // @ts-ignore if o.operationId is null, then using o.path and o.method
-          return api.client.paths[o.path][o.method](parameters, args, api.axiosConfigDefaults);
-        };
-        return s;
-      }, {}),
-    });
+        if (authLocation == "query") {
+          parameters[headerName] = tokenValue;
+        } else if (authLocation == "body") {
+          args[headerName] = tokenValue;
+        }
+        // @ts-ignore if o.operationId is null, then using o.path and o.method
+        return api.client.paths[o.path][o.method](parameters, args, api.axiosConfigDefaults);
+      };
+      return s;
+    }, {}),
+  };
+}
+
+export const FunctionToolService = {
+  tools: {} as Record<string, FunctionToolServiceItem>,
+  add(plugin: Plugin) {
+    if (!plugin.content) return;
+    if (this.tools[plugin.id]) return this.tools[plugin.id];
+    return (this.tools[plugin.id] = buildTools(plugin));
   },
   get(id: string) {
     return this.tools[id];
@@ -183,8 +189,14 @@ export const usePluginStore = createPersistStore(
       if (!plugin) return;
       const updatePlugin = { ...plugin };
       updater(updatePlugin);
+      if (plugin.content || updatePlugin.content) {
+        const tool = buildTools(updatePlugin);
+        const { title, version } = tool.api.definition.info;
+        updatePlugin.title = title;
+        updatePlugin.version = version;
+        FunctionToolService.tools[id] = tool;
+      }
       plugins[id] = updatePlugin;
-      FunctionToolService.add(updatePlugin, true);
       set(() => ({ plugins }));
       get().markUpdate();
     },
@@ -199,8 +211,8 @@ export const usePluginStore = createPersistStore(
       const plugins = get().plugins;
       const selected = (ids || [])
         .map((id) => plugins[id])
-        .filter((i) => i)
-        .map((p) => FunctionToolService.add(p));
+        .filter((plugin) => plugin?.content)
+        .map((plugin) => FunctionToolService.add(plugin)!);
       return {
         definitions: selected.flatMap((item) => item.tools),
         handlers: selected.reduce((handlers, item) => Object.assign(handlers, item.funcs), {}),
@@ -244,9 +256,6 @@ export const usePluginStore = createPersistStore(
               .forEach((item: any) => {
                 const plugin = state.create(item);
                 state.updatePlugin(plugin.id, (plugin) => {
-                  const tool = FunctionToolService.add(plugin, true);
-                  plugin.title = tool.api.definition.info.title;
-                  plugin.version = tool.api.definition.info.version;
                   plugin.builtin = true;
                 });
               });

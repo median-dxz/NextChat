@@ -28,23 +28,23 @@ function formatVersionDate(t: string) {
 type VersionType = "date" | "tag";
 
 async function getVersion(type: VersionType) {
+  const response = await fetch(type === "date" ? FETCH_COMMIT_URL : FETCH_TAG_URL);
+  if (!response.ok) throw Error(`Version check failed: HTTP ${response.status}`);
+
+  const data = await response.json();
+  if (!Array.isArray(data)) throw Error("Invalid version response");
+
   if (type === "date") {
-    const data = (await (await fetch(FETCH_COMMIT_URL)).json()) as {
-      commit: {
-        author: { name: string; date: string };
-      };
-      sha: string;
-    }[];
-    const remoteCommitTime = data[0].commit.author.date;
-    const remoteId = new Date(remoteCommitTime).getTime().toString();
-    return remoteId;
-  } else if (type === "tag") {
-    const data = (await (await fetch(FETCH_TAG_URL)).json()) as {
-      commit: { sha: string; url: string };
-      name: string;
-    }[];
-    return data.at(0)?.name;
+    const date = data[0]?.commit?.author?.date;
+    if (typeof date !== "string") throw Error("Invalid version response");
+
+    return new Date(date).getTime().toString();
   }
+
+  const tag = data[0]?.name;
+  if (typeof tag !== "string") throw Error("Invalid version response");
+
+  return tag;
 }
 
 export const useUpdateStore = createPersistStore(
