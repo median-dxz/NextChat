@@ -1,3 +1,6 @@
+import { useSelector, SelectorDialog } from "./selector";
+import { useConfirm } from "./overlay-confirm";
+
 import React, { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import styles from "./home.module.scss";
@@ -32,7 +35,7 @@ import {
 import { Link, useNavigate } from "react-router";
 import { isIOS, useMobileScreen } from "../utils";
 import dynamic from "next/dynamic";
-import { Selector, showConfirm } from "./ui-lib";
+
 import clsx from "clsx";
 import { isMcpEnabled } from "@/app/mcp/actions";
 
@@ -221,12 +224,29 @@ export function SideBarTail(props: {
 }
 
 export function SideBar(props: { className?: string }) {
+  const discoverySelection = {
+    items: [
+      ...DISCOVERY.map((item) => {
+        return {
+          title: item.name,
+          value: item.path,
+        };
+      }),
+    ],
+    onSelection: (s: string[]) => {
+      navigate(s[0], { state: { fromHome: true } });
+    },
+  };
+
   useHotKey();
   const { onDragStart, shouldNarrow } = useDragSideBar();
-  const [showDiscoverySelector, setshowDiscoverySelector] = useState(false);
+
   const navigate = useNavigate();
   const config = useAppConfig();
   const chatStore = useChatStore();
+  const { select, dialogProps: selectorProps } = useSelector();
+  const confirm = useConfirm();
+
   const [mcpEnabled, setMcpEnabled] = useState(false);
   const theme = config.theme;
   const nextTheme = () => {
@@ -246,125 +266,114 @@ export function SideBar(props: { className?: string }) {
   }, []);
 
   return (
-    <SideBarContainer onDragStart={onDragStart} shouldNarrow={shouldNarrow} {...props}>
-      <SideBarHeader
-        title="NextChat"
-        subTitle="Build your own AI assistant."
-        logo={<ChatGptIcon />}
-        shouldNarrow={shouldNarrow}
-      >
-        <div className={styles["sidebar-header-bar"]}>
-          <IconButton
-            icon={<MaskIcon />}
-            text={shouldNarrow ? undefined : Locale.Mask.Name}
-            className={styles["sidebar-bar-button"]}
-            onClick={() => {
-              if (config.dontShowMaskSplashScreen !== true) {
-                navigate(Path.NewChat, { state: { fromHome: true } });
-              } else {
-                navigate(Path.Masks, { state: { fromHome: true } });
-              }
-            }}
-          />
-          {mcpEnabled && (
+    <>
+      <SideBarContainer onDragStart={onDragStart} shouldNarrow={shouldNarrow} {...props}>
+        <SideBarHeader
+          title="NextChat"
+          subTitle="Build your own AI assistant."
+          logo={<ChatGptIcon />}
+          shouldNarrow={shouldNarrow}
+        >
+          <div className={styles["sidebar-header-bar"]}>
             <IconButton
-              icon={<McpIcon />}
-              text={shouldNarrow ? undefined : Locale.Mcp.Name}
+              icon={<MaskIcon />}
+              text={shouldNarrow ? undefined : Locale.Mask.Name}
               className={styles["sidebar-bar-button"]}
               onClick={() => {
-                navigate(Path.McpMarket, { state: { fromHome: true } });
+                if (config.dontShowMaskSplashScreen !== true) {
+                  navigate(Path.NewChat, { state: { fromHome: true } });
+                } else {
+                  navigate(Path.Masks, { state: { fromHome: true } });
+                }
               }}
             />
-          )}
-          <IconButton
-            icon={<DiscoveryIcon />}
-            text={shouldNarrow ? undefined : Locale.Discovery.Name}
-            className={styles["sidebar-bar-button"]}
-            onClick={() => setshowDiscoverySelector(true)}
-          />
-        </div>
-        {showDiscoverySelector && (
-          <Selector
-            items={[
-              ...DISCOVERY.map((item) => {
-                return {
-                  title: item.name,
-                  value: item.path,
-                };
-              }),
-            ]}
-            onClose={() => setshowDiscoverySelector(false)}
-            onSelection={(s) => {
-              navigate(s[0], { state: { fromHome: true } });
-            }}
-          />
-        )}
-      </SideBarHeader>
-      <SideBarBody
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            navigate(Path.Home);
-          }
-        }}
-      >
-        <ChatList narrow={shouldNarrow} />
-      </SideBarBody>
-      <SideBarTail
-        primaryAction={
-          <>
-            <div className={clsx(styles["sidebar-action"], styles.mobile)}>
+            {mcpEnabled && (
               <IconButton
-                icon={<DeleteIcon />}
-                onClick={async () => {
-                  if (await showConfirm(Locale.Home.DeleteChat)) {
-                    chatStore.deleteSession(chatStore.currentSessionIndex);
-                  }
+                icon={<McpIcon />}
+                text={shouldNarrow ? undefined : Locale.Mcp.Name}
+                className={styles["sidebar-bar-button"]}
+                onClick={() => {
+                  navigate(Path.McpMarket, { state: { fromHome: true } });
                 }}
               />
-            </div>
-            <div className={styles["sidebar-action"]}>
-              <IconButton
-                aria={Locale.Chat.InputActions.Theme[theme]}
-                title={Locale.Chat.InputActions.Theme[theme]}
-                icon={
-                  theme === Theme.Auto ? (
-                    <AutoIcon />
-                  ) : theme === Theme.Light ? (
-                    <LightIcon />
-                  ) : (
-                    <DarkIcon />
-                  )
+            )}
+            <IconButton
+              icon={<DiscoveryIcon />}
+              text={shouldNarrow ? undefined : Locale.Discovery.Name}
+              className={styles["sidebar-bar-button"]}
+              onClick={() => select(discoverySelection)}
+            />
+          </div>
+        </SideBarHeader>
+        <SideBarBody
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              navigate(Path.Home);
+            }
+          }}
+        >
+          <ChatList narrow={shouldNarrow} />
+        </SideBarBody>
+        <SideBarTail
+          primaryAction={
+            <>
+              <div className={clsx(styles["sidebar-action"], styles.mobile)}>
+                <IconButton
+                  icon={<DeleteIcon />}
+                  onClick={async () => {
+                    const sessionId = chatStore.currentSession().id;
+                    if (await confirm(Locale.Home.DeleteChat)) {
+                      chatStore.deleteSession(sessionId);
+                    }
+                  }}
+                />
+              </div>
+              <div className={styles["sidebar-action"]}>
+                <IconButton
+                  aria={Locale.Chat.InputActions.Theme[theme]}
+                  title={Locale.Chat.InputActions.Theme[theme]}
+                  icon={
+                    theme === Theme.Auto ? (
+                      <AutoIcon />
+                    ) : theme === Theme.Light ? (
+                      <LightIcon />
+                    ) : (
+                      <DarkIcon />
+                    )
+                  }
+                  onClick={nextTheme}
+                />
+              </div>
+              <div className={styles["sidebar-action"]}>
+                <Link to={Path.Settings}>
+                  <IconButton aria={Locale.Settings.Title} icon={<SettingsIcon />} />
+                </Link>
+              </div>
+              <div className={styles["sidebar-action"]}>
+                <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+                  <IconButton aria={Locale.Export.MessageFromChatGPT} icon={<GithubIcon />} />
+                </a>
+              </div>
+            </>
+          }
+          secondaryAction={
+            <IconButton
+              icon={<AddIcon />}
+              text={shouldNarrow ? undefined : Locale.Home.NewChat}
+              onClick={() => {
+                if (config.dontShowMaskSplashScreen) {
+                  chatStore.newSession();
+                  navigate(Path.Chat);
+                } else {
+                  navigate(Path.NewChat);
                 }
-                onClick={nextTheme}
-              />
-            </div>
-            <div className={styles["sidebar-action"]}>
-              <Link to={Path.Settings}>
-                <IconButton aria={Locale.Settings.Title} icon={<SettingsIcon />} />
-              </Link>
-            </div>
-            <div className={styles["sidebar-action"]}>
-              <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
-                <IconButton aria={Locale.Export.MessageFromChatGPT} icon={<GithubIcon />} />
-              </a>
-            </div>
-          </>
-        }
-        secondaryAction={
-          <IconButton
-            icon={<AddIcon />}
-            text={shouldNarrow ? undefined : Locale.Home.NewChat}
-            onClick={() => {
-              if (config.dontShowMaskSplashScreen) {
-                chatStore.newSession();
-                navigate(Path.Chat);
-              } else {
-                navigate(Path.NewChat);
-              }
-            }}
-          />
-        }
-      />
-    </SideBarContainer>
+              }}
+            />
+          }
+        />
+      </SideBarContainer>
+
+      <SelectorDialog {...selectorProps} />
+    </>
   );
 }

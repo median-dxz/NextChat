@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { ErrorBoundary } from "./error";
-import styles from "./mask.module.scss";
+import styles from "./resource-list.module.scss";
 import { useNavigate } from "react-router";
 import { IconButton } from "./button";
 import CloseIcon from "../icons/close.svg";
@@ -87,7 +87,7 @@ export function SearchChatPage() {
 
   return (
     <ErrorBoundary>
-      <div className={styles["mask-page"]}>
+      <div className={styles["page"]}>
         {/* header */}
         <div className="window-header">
           <div className="window-header-title">
@@ -104,8 +104,8 @@ export function SearchChatPage() {
           </div>
         </div>
 
-        <div className={styles["mask-page-body"]}>
-          <div className={styles["mask-filter"]}>
+        <div className={styles["body"]}>
+          <div className={styles["filter"]}>
             {/**搜索输入框 */}
             <input
               type="text"
@@ -129,7 +129,7 @@ export function SearchChatPage() {
           <div>
             {searchResults.map((item) => (
               <div
-                className={styles["mask-item"]}
+                className={styles["item"]}
                 key={item.id}
                 onClick={() => {
                   navigate(Path.Chat);
@@ -138,14 +138,14 @@ export function SearchChatPage() {
                 style={{ cursor: "pointer" }}
               >
                 {/** 搜索匹配的文本 */}
-                <div className={styles["mask-header"]}>
-                  <div className={styles["mask-title"]}>
-                    <div className={styles["mask-name"]}>{item.name}</div>
+                <div className={styles["header"]}>
+                  <div className={styles["title"]}>
+                    <div className={styles["name"]}>{item.name}</div>
                     {item.content.slice(0, 70)}
                   </div>
                 </div>
                 {/** 操作按钮 */}
-                <div className={styles["mask-actions"]}>
+                <div className={styles["actions"]}>
                   <IconButton icon={<EyeIcon />} text={Locale.SearchChat.Item.View} />
                 </div>
               </div>

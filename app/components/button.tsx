@@ -1,52 +1,49 @@
 import * as React from "react";
+import { useRender } from "@base-ui/react/use-render";
 
 import styles from "./button.module.scss";
-import { CSSProperties } from "react";
 import clsx from "clsx";
 
 export type ButtonType = "primary" | "danger" | "tonal" | null;
 
-export function IconButton(props: {
-  onClick?: () => void;
+export function IconButton({
+  render,
+  ref,
+  icon,
+  type,
+  text,
+  aria,
+  ...props
+}: Omit<useRender.ComponentProps<"button">, "type"> & {
   icon?: React.ReactElement;
   type?: ButtonType;
   text?: string;
-  className?: string;
-  title?: string;
-  disabled?: boolean;
-  tabIndex?: number;
-  autoFocus?: boolean;
-  style?: CSSProperties;
   aria?: string;
 }) {
-  return (
-    <button
-      className={clsx(
-        "clickable",
-        styles["icon-button"],
-        styles[props.type ?? ""],
-        props.className,
-      )}
-      onClick={props.onClick}
-      title={props.title}
-      disabled={props.disabled}
-      tabIndex={props.tabIndex}
-      autoFocus={props.autoFocus}
-      style={props.style}
-      aria-label={props.aria || (!props.text ? props.title : undefined)}
-    >
-      {props.icon && (
-        <div
-          aria-hidden="true"
-          className={clsx(styles["icon-button-icon"], {
-            "no-dark": props.type === "primary",
-          })}
-        >
-          {props.icon}
-        </div>
-      )}
+  return useRender({
+    defaultTagName: "button",
+    render,
+    ref,
+    props: {
+      ...props,
+      className: clsx("clickable", styles["icon-button"], styles[type ?? ""], props.className),
+      "aria-label": aria || props["aria-label"] || (!text ? props.title : undefined),
+      children: (
+        <>
+          {icon && (
+            <div
+              aria-hidden="true"
+              className={clsx(styles["icon-button-icon"], {
+                "no-dark": type === "primary",
+              })}
+            >
+              {icon}
+            </div>
+          )}
 
-      {props.text && <div className={styles["icon-button-text"]}>{props.text}</div>}
-    </button>
-  );
+          {text && <div className={styles["icon-button-text"]}>{text}</div>}
+        </>
+      ),
+    },
+  });
 }

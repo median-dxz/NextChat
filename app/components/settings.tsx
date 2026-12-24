@@ -1,6 +1,15 @@
+import { Dialog } from "@base-ui/react/dialog";
+import { Popover } from "@base-ui/react/popover";
+import { PopoverContent } from "./popover";
+import { useModalState } from "./use-modal-state";
+import { useConfirm } from "./overlay-confirm";
+import { toastManager } from "./overlay-toast";
+
+import { Modal, DialogSurface } from "./modal";
 import { useState, useEffect, useMemo } from "react";
 
 import styles from "./settings.module.scss";
+import avatarStyles from "./avatar-picker.module.scss";
 
 import ResetIcon from "../icons/reload.svg";
 import AddIcon from "../icons/add.svg";
@@ -20,17 +29,7 @@ import ConnectionIcon from "../icons/connection.svg";
 import CloudSuccessIcon from "../icons/cloud-success.svg";
 import CloudFailIcon from "../icons/cloud-fail.svg";
 import { trackSettingsPageGuideToCPaymentClick } from "../utils/auth-settings-events";
-import {
-  Input,
-  List,
-  ListItem,
-  Modal,
-  PasswordInput,
-  Popover,
-  Select,
-  showConfirm,
-  showToast,
-} from "./ui-lib";
+import { Input, List, ListItem, PasswordInput, Select } from "./ui-lib";
 import { ModelConfigList } from "./model-config";
 
 import { IconButton } from "./button";
@@ -85,46 +84,40 @@ import { ProviderType } from "../utils/cloud";
 import { TTSConfigList } from "./tts-config";
 import { RealtimeConfigList } from "./realtime-chat/realtime-config";
 
-function EditPromptModal(props: { id: string; onClose: () => void }) {
+function EditPromptModal({ id }: { id: string }) {
   const promptStore = usePromptStore();
-  const prompt = promptStore.get(props.id);
+  const prompt = promptStore.get(id);
 
   return prompt ? (
-    <div className="modal-mask">
-      <Modal
-        title={Locale.Settings.Prompt.EditModal.Title}
-        onClose={props.onClose}
-        actions={[<IconButton key="" onClick={props.onClose} text={Locale.UI.Confirm} />]}
-      >
-        <div className={styles["edit-prompt-modal"]}>
-          <input
-            type="text"
-            value={prompt.title}
-            readOnly={!prompt.isUser}
-            className={styles["edit-prompt-title"]}
-            onInput={(e) =>
-              promptStore.updatePrompt(props.id, (prompt) => (prompt.title = e.currentTarget.value))
-            }
-          ></input>
-          <Input
-            value={prompt.content}
-            readOnly={!prompt.isUser}
-            className={styles["edit-prompt-content"]}
-            rows={10}
-            onInput={(e) =>
-              promptStore.updatePrompt(
-                props.id,
-                (prompt) => (prompt.content = e.currentTarget.value),
-              )
-            }
-          ></Input>
-        </div>
-      </Modal>
-    </div>
+    <DialogSurface
+      title={Locale.Settings.Prompt.EditModal.Title}
+      actions={[<IconButton key="" render={<Dialog.Close />} text={Locale.UI.Confirm} />]}
+    >
+      <div className={styles["edit-prompt-modal"]}>
+        <input
+          type="text"
+          value={prompt.title}
+          readOnly={!prompt.isUser}
+          className={styles["edit-prompt-title"]}
+          onInput={(e) =>
+            promptStore.updatePrompt(id, (prompt) => (prompt.title = e.currentTarget.value))
+          }
+        ></input>
+        <Input
+          value={prompt.content}
+          readOnly={!prompt.isUser}
+          className={styles["edit-prompt-content"]}
+          rows={10}
+          onInput={(e) =>
+            promptStore.updatePrompt(id, (prompt) => (prompt.content = e.currentTarget.value))
+          }
+        ></Input>
+      </div>
+    </DialogSurface>
   ) : null;
 }
 
-function UserPromptModal(props: { onClose?: () => void }) {
+function UserPromptModal({ onOpenPrompt }: { onOpenPrompt: (id: string) => void }) {
   const promptStore = usePromptStore();
   const userPrompts = promptStore.getUserPrompts();
   const builtinPrompts = SearchService.builtinPrompts;
@@ -132,88 +125,73 @@ function UserPromptModal(props: { onClose?: () => void }) {
   const [searchInput, setSearchInput] = useState("");
   const prompts = searchInput.length > 0 ? SearchService.search(searchInput) : allPrompts;
 
-  const [editingPromptId, setEditingPromptId] = useState<string>();
-
   return (
-    <div className="modal-mask">
-      <Modal
-        title={Locale.Settings.Prompt.Modal.Title}
-        onClose={() => props.onClose?.()}
-        actions={[
-          <IconButton
-            key="add"
-            onClick={() => {
-              const promptId = promptStore.add({
-                id: nanoid(),
-                createdAt: Date.now(),
-                title: "Empty Prompt",
-                content: "Empty Prompt Content",
-              });
-              setEditingPromptId(promptId);
-            }}
-            icon={<AddIcon />}
-            text={Locale.Settings.Prompt.Modal.Add}
-          />,
-        ]}
-      >
-        <div className={styles["user-prompt-modal"]}>
-          <input
-            type="text"
-            className={styles["user-prompt-search"]}
-            placeholder={Locale.Settings.Prompt.Modal.Search}
-            value={searchInput}
-            onInput={(e) => setSearchInput(e.currentTarget.value)}
-          ></input>
+    <DialogSurface
+      title={Locale.Settings.Prompt.Modal.Title}
+      actions={[
+        <IconButton
+          key="add"
+          onClick={() => {
+            const promptId = promptStore.add({
+              id: nanoid(),
+              createdAt: Date.now(),
+              title: "Empty Prompt",
+              content: "Empty Prompt Content",
+            });
+            onOpenPrompt(promptId);
+          }}
+          icon={<AddIcon />}
+          text={Locale.Settings.Prompt.Modal.Add}
+        />,
+      ]}
+    >
+      <div className={styles["user-prompt-modal"]}>
+        <input
+          type="text"
+          className={styles["user-prompt-search"]}
+          placeholder={Locale.Settings.Prompt.Modal.Search}
+          value={searchInput}
+          onInput={(e) => setSearchInput(e.currentTarget.value)}
+        ></input>
 
-          <div className={styles["user-prompt-list"]}>
-            {prompts.map((v, _) => (
-              <div className={styles["user-prompt-item"]} key={v.id ?? v.title}>
-                <div className={styles["user-prompt-header"]}>
-                  <div className={styles["user-prompt-title"]}>{v.title}</div>
-                  <div className={styles["user-prompt-content"] + " one-line"}>{v.content}</div>
-                </div>
-
-                <div className={styles["user-prompt-buttons"]}>
-                  {v.isUser && (
-                    <IconButton
-                      icon={<ClearIcon />}
-                      className={styles["user-prompt-button"]}
-                      onClick={() => promptStore.remove(v.id!)}
-                    />
-                  )}
-                  {v.isUser ? (
-                    <IconButton
-                      icon={<EditIcon />}
-                      className={styles["user-prompt-button"]}
-                      onClick={() => setEditingPromptId(v.id)}
-                    />
-                  ) : (
-                    <IconButton
-                      icon={<EyeIcon />}
-                      className={styles["user-prompt-button"]}
-                      onClick={() => setEditingPromptId(v.id)}
-                    />
-                  )}
-                  <IconButton
-                    icon={<CopyIcon />}
-                    className={styles["user-prompt-button"]}
-                    onClick={() => copyToClipboard(v.content)}
-                  />
-                </div>
+        <div className={styles["user-prompt-list"]}>
+          {prompts.map((v, _) => (
+            <div className={styles["user-prompt-item"]} key={v.id ?? v.title}>
+              <div className={styles["user-prompt-header"]}>
+                <div className={styles["user-prompt-title"]}>{v.title}</div>
+                <div className={styles["user-prompt-content"] + " one-line"}>{v.content}</div>
               </div>
-            ))}
-          </div>
-        </div>
-      </Modal>
 
-      {editingPromptId !== undefined && (
-        <EditPromptModal id={editingPromptId!} onClose={() => setEditingPromptId(undefined)} />
-      )}
-    </div>
+              <div className={styles["user-prompt-buttons"]}>
+                {v.isUser && (
+                  <IconButton
+                    icon={<ClearIcon />}
+                    className={styles["user-prompt-button"]}
+                    onClick={() => promptStore.remove(v.id!)}
+                  />
+                )}
+                <IconButton
+                  icon={v.isUser ? <EditIcon /> : <EyeIcon />}
+                  className={styles["user-prompt-button"]}
+                  onClick={() => onOpenPrompt(v.id)}
+                />
+                <IconButton
+                  icon={<CopyIcon />}
+                  className={styles["user-prompt-button"]}
+                  onClick={() => copyToClipboard(v.content)}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </DialogSurface>
   );
 }
 
 function DangerItems() {
+  const confirm = useConfirm();
+
   const chatStore = useChatStore();
   const appConfig = useAppConfig();
 
@@ -227,7 +205,7 @@ function DangerItems() {
           aria={Locale.Settings.Danger.Reset.Title}
           text={Locale.Settings.Danger.Reset.Action}
           onClick={async () => {
-            if (await showConfirm(Locale.Settings.Danger.Reset.Confirm)) {
+            if (await confirm(Locale.Settings.Danger.Reset.Confirm)) {
               appConfig.reset();
             }
           }}
@@ -242,7 +220,7 @@ function DangerItems() {
           aria={Locale.Settings.Danger.Clear.Title}
           text={Locale.Settings.Danger.Clear.Action}
           onClick={async () => {
-            if (await showConfirm(Locale.Settings.Danger.Clear.Confirm)) {
+            if (await confirm(Locale.Settings.Danger.Clear.Confirm)) {
               chatStore.clearAllData();
             }
           }}
@@ -291,143 +269,141 @@ function CheckButton() {
   );
 }
 
-function SyncConfigModal(props: { onClose?: () => void }) {
+function SyncConfigModal() {
   const syncStore = useSyncStore();
 
   return (
-    <div className="modal-mask">
-      <Modal
-        title={Locale.Settings.Sync.Config.Modal.Title}
-        onClose={() => props.onClose?.()}
-        actions={[
-          <CheckButton key="check" />,
-          <IconButton
-            key="confirm"
-            onClick={props.onClose}
-            icon={<ConfirmIcon />}
-            text={Locale.UI.Confirm}
-          />,
-        ]}
-      >
-        <List>
-          <ListItem
-            title={Locale.Settings.Sync.Config.SyncType.Title}
-            subTitle={Locale.Settings.Sync.Config.SyncType.SubTitle}
-          >
-            <select
-              value={syncStore.provider}
-              onChange={(e) => {
-                syncStore.update((config) => (config.provider = e.target.value as ProviderType));
-              }}
-            >
-              {Object.entries(ProviderType).map(([k, v]) => (
-                <option value={v} key={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          </ListItem>
+    <DialogSurface
+      title={Locale.Settings.Sync.Config.Modal.Title}
 
+      actions={[
+        <CheckButton key="check" />,
+        <IconButton
+          key="confirm"
+          render={<Dialog.Close />}
+          icon={<ConfirmIcon />}
+          text={Locale.UI.Confirm}
+        />,
+      ]}
+    >
+      <List>
+        <ListItem
+          title={Locale.Settings.Sync.Config.SyncType.Title}
+          subTitle={Locale.Settings.Sync.Config.SyncType.SubTitle}
+        >
+          <select
+            value={syncStore.provider}
+            onChange={(e) => {
+              syncStore.update((config) => (config.provider = e.target.value as ProviderType));
+            }}
+          >
+            {Object.entries(ProviderType).map(([k, v]) => (
+              <option value={v} key={k}>
+                {k}
+              </option>
+            ))}
+          </select>
+        </ListItem>
+
+        <ListItem
+          title={Locale.Settings.Sync.Config.Proxy.Title}
+          subTitle={Locale.Settings.Sync.Config.Proxy.SubTitle}
+        >
+          <input
+            type="checkbox"
+            checked={syncStore.useProxy}
+            onChange={(e) => {
+              syncStore.update((config) => (config.useProxy = e.currentTarget.checked));
+            }}
+          ></input>
+        </ListItem>
+        {syncStore.useProxy ? (
           <ListItem
-            title={Locale.Settings.Sync.Config.Proxy.Title}
-            subTitle={Locale.Settings.Sync.Config.Proxy.SubTitle}
+            title={Locale.Settings.Sync.Config.ProxyUrl.Title}
+            subTitle={Locale.Settings.Sync.Config.ProxyUrl.SubTitle}
           >
             <input
-              type="checkbox"
-              checked={syncStore.useProxy}
+              type="text"
+              value={syncStore.proxyUrl}
               onChange={(e) => {
-                syncStore.update((config) => (config.useProxy = e.currentTarget.checked));
+                syncStore.update((config) => (config.proxyUrl = e.currentTarget.value));
               }}
             ></input>
           </ListItem>
-          {syncStore.useProxy ? (
-            <ListItem
-              title={Locale.Settings.Sync.Config.ProxyUrl.Title}
-              subTitle={Locale.Settings.Sync.Config.ProxyUrl.SubTitle}
-            >
-              <input
-                type="text"
-                value={syncStore.proxyUrl}
-                onChange={(e) => {
-                  syncStore.update((config) => (config.proxyUrl = e.currentTarget.value));
-                }}
-              ></input>
-            </ListItem>
-          ) : null}
+        ) : null}
+      </List>
+
+      {syncStore.provider === ProviderType.WebDAV && (
+        <List>
+          <ListItem title={Locale.Settings.Sync.Config.WebDav.Endpoint}>
+            <input
+              type="text"
+              value={syncStore.webdav.endpoint}
+              onChange={(e) => {
+                syncStore.update((config) => (config.webdav.endpoint = e.currentTarget.value));
+              }}
+            ></input>
+          </ListItem>
+
+          <ListItem title={Locale.Settings.Sync.Config.WebDav.UserName}>
+            <input
+              type="text"
+              value={syncStore.webdav.username}
+              onChange={(e) => {
+                syncStore.update((config) => (config.webdav.username = e.currentTarget.value));
+              }}
+            ></input>
+          </ListItem>
+          <ListItem title={Locale.Settings.Sync.Config.WebDav.Password}>
+            <PasswordInput
+              value={syncStore.webdav.password}
+              onChange={(e) => {
+                syncStore.update((config) => (config.webdav.password = e.currentTarget.value));
+              }}
+            ></PasswordInput>
+          </ListItem>
         </List>
+      )}
 
-        {syncStore.provider === ProviderType.WebDAV && (
-          <>
-            <List>
-              <ListItem title={Locale.Settings.Sync.Config.WebDav.Endpoint}>
-                <input
-                  type="text"
-                  value={syncStore.webdav.endpoint}
-                  onChange={(e) => {
-                    syncStore.update((config) => (config.webdav.endpoint = e.currentTarget.value));
-                  }}
-                ></input>
-              </ListItem>
+      {syncStore.provider === ProviderType.UpStash && (
+        <List>
+          <ListItem title={Locale.Settings.Sync.Config.UpStash.Endpoint}>
+            <input
+              type="text"
+              value={syncStore.upstash.endpoint}
+              onChange={(e) => {
+                syncStore.update((config) => (config.upstash.endpoint = e.currentTarget.value));
+              }}
+            ></input>
+          </ListItem>
 
-              <ListItem title={Locale.Settings.Sync.Config.WebDav.UserName}>
-                <input
-                  type="text"
-                  value={syncStore.webdav.username}
-                  onChange={(e) => {
-                    syncStore.update((config) => (config.webdav.username = e.currentTarget.value));
-                  }}
-                ></input>
-              </ListItem>
-              <ListItem title={Locale.Settings.Sync.Config.WebDav.Password}>
-                <PasswordInput
-                  value={syncStore.webdav.password}
-                  onChange={(e) => {
-                    syncStore.update((config) => (config.webdav.password = e.currentTarget.value));
-                  }}
-                ></PasswordInput>
-              </ListItem>
-            </List>
-          </>
-        )}
-
-        {syncStore.provider === ProviderType.UpStash && (
-          <List>
-            <ListItem title={Locale.Settings.Sync.Config.UpStash.Endpoint}>
-              <input
-                type="text"
-                value={syncStore.upstash.endpoint}
-                onChange={(e) => {
-                  syncStore.update((config) => (config.upstash.endpoint = e.currentTarget.value));
-                }}
-              ></input>
-            </ListItem>
-
-            <ListItem title={Locale.Settings.Sync.Config.UpStash.UserName}>
-              <input
-                type="text"
-                value={syncStore.upstash.username}
-                placeholder={STORAGE_KEY}
-                onChange={(e) => {
-                  syncStore.update((config) => (config.upstash.username = e.currentTarget.value));
-                }}
-              ></input>
-            </ListItem>
-            <ListItem title={Locale.Settings.Sync.Config.UpStash.Password}>
-              <PasswordInput
-                value={syncStore.upstash.apiKey}
-                onChange={(e) => {
-                  syncStore.update((config) => (config.upstash.apiKey = e.currentTarget.value));
-                }}
-              ></PasswordInput>
-            </ListItem>
-          </List>
-        )}
-      </Modal>
-    </div>
+          <ListItem title={Locale.Settings.Sync.Config.UpStash.UserName}>
+            <input
+              type="text"
+              value={syncStore.upstash.username}
+              placeholder={STORAGE_KEY}
+              onChange={(e) => {
+                syncStore.update((config) => (config.upstash.username = e.currentTarget.value));
+              }}
+            ></input>
+          </ListItem>
+          <ListItem title={Locale.Settings.Sync.Config.UpStash.Password}>
+            <PasswordInput
+              value={syncStore.upstash.apiKey}
+              onChange={(e) => {
+                syncStore.update((config) => (config.upstash.apiKey = e.currentTarget.value));
+              }}
+            ></PasswordInput>
+          </ListItem>
+        </List>
+      )}
+    </DialogSurface>
   );
 }
 
 function SyncItems() {
+  const syncConfig = useModalState();
+
   const syncStore = useSyncStore();
   const chatStore = useChatStore();
   const promptStore = usePromptStore();
@@ -435,8 +411,6 @@ function SyncItems() {
   const couldSync = useMemo(() => {
     return syncStore.cloudSync();
   }, [syncStore]);
-
-  const [showSyncConfigModal, setShowSyncConfigModal] = useState(false);
 
   const stateOverview = useMemo(() => {
     const sessions = chatStore.sessions;
@@ -466,9 +440,7 @@ function SyncItems() {
               aria={Locale.Settings.Sync.CloudState + Locale.UI.Config}
               icon={<ConfigIcon />}
               text={Locale.UI.Config}
-              onClick={() => {
-                setShowSyncConfigModal(true);
-              }}
+              onClick={() => syncConfig.show()}
             />
             {couldSync && (
               <IconButton
@@ -477,9 +449,9 @@ function SyncItems() {
                 onClick={async () => {
                   try {
                     await syncStore.sync();
-                    showToast(Locale.Settings.Sync.Success);
+                    toastManager.add({ title: Locale.Settings.Sync.Success });
                   } catch (e) {
-                    showToast(Locale.Settings.Sync.Fail);
+                    toastManager.add({ title: Locale.Settings.Sync.Fail });
                     console.error("[Sync]", e);
                   }
                 }}
@@ -512,15 +484,19 @@ function SyncItems() {
           </div>
         </ListItem>
       </List>
-
-      {showSyncConfigModal && <SyncConfigModal onClose={() => setShowSyncConfigModal(false)} />}
+      <Modal {...syncConfig.modalProps}>
+        <SyncConfigModal />
+      </Modal>
     </>
   );
 }
 
 export function Settings() {
+  const [showAvatarPicker, setShowAvatarPicker] = useState(false);
+  const prompts = useModalState();
+  const promptEditor = useModalState<{ id: string }>();
+
   const navigate = useNavigate();
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const config = useAppConfig();
   const updateConfig = config.update;
 
@@ -575,7 +551,6 @@ export function Settings() {
   const promptStore = usePromptStore();
   const builtinCount = SearchService.count.builtin;
   const customCount = promptStore.getUserPrompts().length ?? 0;
-  const [shouldShowPromptModal, setShowPromptModal] = useState(false);
 
   const showUsage = accessStore.isAuthorized();
   useEffect(() => {
@@ -590,24 +565,33 @@ export function Settings() {
 
   useEffect(() => {
     const keydownEvent = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !document.querySelector(
+          '[data-base-ui-portal] [data-open]:is([role="dialog"], [role="alertdialog"])',
+        )
+      ) {
         navigate(Path.Home);
       }
     };
+    document.addEventListener("keydown", keydownEvent);
+    return () => {
+      document.removeEventListener("keydown", keydownEvent);
+    };
+  }, [navigate]);
+
+  const [clientConfig] = useState(getClientConfig);
+  useEffect(() => {
     if (clientConfig?.isApp) {
       // Force to set custom endpoint to true if it's app
       accessStore.update((state) => {
         state.useCustomConfig = true;
       });
     }
-    document.addEventListener("keydown", keydownEvent);
-    return () => {
-      document.removeEventListener("keydown", keydownEvent);
-    };
+    // This app-only setup uses the initial store snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const [clientConfig] = useState(getClientConfig);
   const showAccessCode = enabledAccessControl && !clientConfig?.isApp;
 
   const accessCodeComponent = showAccessCode && (
@@ -1317,29 +1301,19 @@ export function Settings() {
       <div className={styles["settings"]}>
         <List>
           <ListItem title={Locale.Settings.Avatar}>
-            <Popover
-              onClose={() => setShowEmojiPicker(false)}
-              content={
+            <Popover.Root open={showAvatarPicker} onOpenChange={setShowAvatarPicker}>
+              <Popover.Trigger className={avatarStyles.trigger} aria-label={Locale.Settings.Avatar}>
+                <Avatar avatar={config.avatar} />
+              </Popover.Trigger>
+              <PopoverContent className={avatarStyles.picker}>
                 <AvatarPicker
-                  onEmojiClick={(avatar: string) => {
+                  onEmojiClick={(avatar) => {
                     updateConfig((config) => (config.avatar = avatar));
-                    setShowEmojiPicker(false);
+                    setShowAvatarPicker(false);
                   }}
                 />
-              }
-              open={showEmojiPicker}
-            >
-              <div
-                aria-label={Locale.Settings.Avatar}
-                tabIndex={0}
-                className={styles.avatar}
-                onClick={() => {
-                  setShowEmojiPicker(!showEmojiPicker);
-                }}
-              >
-                <Avatar avatar={config.avatar} />
-              </div>
-            </Popover>
+              </PopoverContent>
+            </Popover.Root>
           </ListItem>
 
           <ListItem
@@ -1569,7 +1543,7 @@ export function Settings() {
               aria={Locale.Settings.Prompt.List + Locale.Settings.Prompt.Edit}
               icon={<EditIcon />}
               text={Locale.Settings.Prompt.Edit}
-              onClick={() => setShowPromptModal(true)}
+              onClick={() => prompts.show()}
             />
           </ListItem>
         </List>
@@ -1681,7 +1655,6 @@ export function Settings() {
           />
         </List>
 
-        {shouldShowPromptModal && <UserPromptModal onClose={() => setShowPromptModal(false)} />}
         <List>
           <RealtimeConfigList
             realtimeConfig={config.realtimeConfig}
@@ -1705,6 +1678,13 @@ export function Settings() {
 
         <DangerItems />
       </div>
+
+      <Modal {...prompts.modalProps}>
+        <UserPromptModal onOpenPrompt={(id) => promptEditor.show({ id })} />
+      </Modal>
+      <Modal {...promptEditor.modalProps}>
+        {promptEditor.data && <EditPromptModal {...promptEditor.data} />}
+      </Modal>
     </ErrorBoundary>
   );
 }

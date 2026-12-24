@@ -1,14 +1,14 @@
 @use "../styles/animation.scss";
-.plugin-page {
+.page {
   height: 100%;
   display: flex;
   flex-direction: column;
 
-  .plugin-page-body {
+  .body {
     padding: 20px;
     overflow-y: auto;
 
-    .plugin-filter {
+    .filter {
       width: 100%;
       max-width: 100%;
       margin-bottom: 20px;
@@ -21,19 +21,9 @@
         flex-grow: 1;
         max-width: 100%;
         min-width: 0;
-        outline: none;
       }
 
-      .search-bar:focus {
-        border: 1px solid var(--primary);
-      }
-
-      .plugin-filter-lang {
-        height: 100%;
-        margin-left: 10px;
-      }
-
-      .plugin-create {
+      .create {
         height: 100%;
         margin-left: 10px;
         box-sizing: border-box;
@@ -41,7 +31,7 @@
       }
     }
 
-    .plugin-item {
+    .item {
       display: flex;
       justify-content: space-between;
       padding: 20px;
@@ -62,38 +52,32 @@
         border-bottom-right-radius: 10px;
       }
 
-      .plugin-header {
+      .header {
         display: flex;
         align-items: center;
 
-        .plugin-icon {
+        .icon {
           display: flex;
           align-items: center;
           justify-content: center;
           margin-right: 10px;
         }
 
-        .plugin-title {
-          .plugin-name {
+        .title {
+          .name {
             font-size: 14px;
             font-weight: bold;
           }
-          .plugin-info {
+          .info {
             font-size: 12px;
-          }
-          .plugin-runtime-warning {
-            font-size: 12px;
-            color: #f86c6c;
           }
         }
       }
 
-      .plugin-actions {
+      .actions {
         display: flex;
         flex-wrap: nowrap;
         transition: all ease 0.3s;
-        justify-content: center;
-        align-items: center;
       }
 
       @media screen and (max-width: 600px) {
@@ -108,12 +92,18 @@
           border-bottom: var(--border-in-light);
         }
 
-        .plugin-actions {
+        .actions {
           width: 100%;
           justify-content: space-between;
           padding-top: 10px;
         }
       }
     }
+  }
+}
+
+.filter {
+  > .create {
+    border-width: 1px;
   }
 }

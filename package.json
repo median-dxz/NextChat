@@ -22,6 +22,7 @@
     "test:ci": "vitest run"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
     "@fortaine/fetch-event-source": "^3.0.6",
     "@hello-pangea/dnd": "^18.0.1",
     "@modelcontextprotocol/sdk": "^1.31.0",

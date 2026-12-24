@@ -60,6 +60,10 @@
 :root {
   @include light;
 
+  --z-modal: 9999;
+  --z-popover: 20000;
+  --z-toast: 99999;
+
   --window-width: 90vw;
   --window-height: 90vh;
   --sidebar-width: 300px;
@@ -245,23 +249,6 @@ div.math {
   overflow-x: auto;
 }
 
-.modal-mask {
-  z-index: 9999;
-  position: fixed;
-  top: 0;
-  left: 0;
-  height: var(--full-height);
-  width: 100vw;
-  background-color: rgba($color: #000000, $alpha: 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-
-  @media screen and (max-width: 600px) {
-    align-items: flex-end;
-  }
-}
-
 .link {
   font-size: 12px;
   color: var(--primary);
@@ -350,52 +337,6 @@ pre {
   }
 }
 
-.error {
-  width: 80%;
-  border-radius: 20px;
-  border: var(--border-in-light);
-  box-shadow: var(--card-shadow);
-  padding: 20px;
-  overflow: auto;
-  background-color: var(--white);
-  color: var(--black);
-
-  pre {
-    overflow: auto;
-  }
-
-  button {
-    border-width: 1px;
-  }
-}
-
-.password-input-container {
-  max-width: 50%;
-  display: flex;
-  justify-content: flex-end;
-
-  .password-eye {
-    margin-right: 4px;
-  }
-
-  .password-input {
-    min-width: 80%;
-  }
-}
-
-.user-avatar {
-  height: 30px;
-  min-height: 30px;
-  width: 30px;
-  min-width: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: var(--border-in-light);
-  box-shadow: var(--card-shadow);
-  border-radius: 11px;
-}
-
 .one-line {
   white-space: nowrap;
   overflow: hidden;
@@ -404,11 +345,4 @@ pre {
 
 .copyable {
   user-select: text;
-}
-
-.html {
-  > button {
-    border-width: 1px;
-    box-shadow: var(--card-shadow);
-  }
 }

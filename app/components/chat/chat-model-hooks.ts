@@ -1,9 +1,9 @@
+import { toastManager } from "../overlay-toast";
 import { useEffect } from "react";
 import isEqual from "lodash-es/isEqual";
 import { ServiceProvider } from "../../constant";
 import type { ChatSession, ModelConfig, useAppConfig, useChatStore } from "../../store";
 import type { useAllModels } from "../../utils/hooks";
-import { showToast } from "../ui-lib";
 
 export function useEnsureAvailableModel(
   chatStore: Pick<ReturnType<typeof useChatStore.getState>, "updateSession">,
@@ -52,11 +52,12 @@ export function useEnsureAvailableModel(
         session.mask.modelConfig.providerName = nextProviderName;
       });
     }
-    showToast(
-      nextModel.provider?.providerName == "ByteDance"
-        ? (nextModel.displayName ?? nextModel.name)
-        : nextModel.name,
-    );
+    toastManager.add({
+      title:
+        nextModel.provider?.providerName == "ByteDance"
+          ? (nextModel.displayName ?? nextModel.name)
+          : nextModel.name,
+    });
   }, [
     chatStore,
     currentModel,

@@ -1,0 +1,22 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  height: 100%;
+}
+
+.body {
+  flex: 1;
+  overflow: auto;
+  overflow-x: hidden;
+  padding: 20px;
+  padding-bottom: 40px;
+  position: relative;
+  overscroll-behavior: none;
+}
+
+@media only screen and (max-width: 600px) {
+  .title {
+    text-align: center;
+  }
+}

@@ -4,9 +4,9 @@
   }
 }
 
-.export-content {
+.markdown-preview:global(.markdown-body) > pre {
   white-space: break-spaces;
-  padding: 10px !important;
+  padding: 10px;
 }
 
 .steps {

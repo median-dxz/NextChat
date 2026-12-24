@@ -1,3 +1,11 @@
+import { Dialog } from "@base-ui/react/dialog";
+import { Popover } from "@base-ui/react/popover";
+import { PopoverContent } from "./popover";
+import avatarStyles from "./avatar-picker.module.scss";
+import { useModalState } from "./use-modal-state";
+import { useConfirm } from "./overlay-confirm";
+
+import { Modal, DialogSurface } from "./modal";
 import { DragDropContext, Draggable, Droppable, type OnDragEndResponder } from "@hello-pangea/dnd";
 import clsx from "clsx";
 import { useState, type ReactNode } from "react";
@@ -32,9 +40,10 @@ import { IconButton } from "./button";
 import contextStyles from "./context-prompt.module.scss";
 import { Avatar, AvatarPicker } from "./emoji";
 import { ErrorBoundary } from "./error";
-import styles from "./mask.module.scss";
+import styles from "./resource-list.module.scss";
+import maskStyles from "./mask.module.scss";
 import { ModelConfigList } from "./model-config";
-import { Input, List, ListItem, Modal, Popover, Select, showConfirm } from "./ui-lib";
+import { Input, List, ListItem, Select } from "./ui-lib";
 
 // drag and drop helper function
 function reorder<T>(list: T[], startIndex: number, endIndex: number): T[] {
@@ -60,7 +69,8 @@ export function MaskConfig(props: {
   readonly?: boolean;
   shouldSyncFromGlobal?: boolean;
 }) {
-  const [showPicker, setShowPicker] = useState(false);
+  const [showAvatarPicker, setShowAvatarPicker] = useState(false);
+  const confirm = useConfirm();
 
   const updateConfig = (updater: (config: ModelConfig) => void) => {
     if (props.readonly) return;
@@ -92,27 +102,22 @@ export function MaskConfig(props: {
 
       <List>
         <ListItem title={Locale.Mask.Config.Avatar}>
-          <Popover
-            content={
+          <Popover.Root open={showAvatarPicker} onOpenChange={setShowAvatarPicker}>
+            <Popover.Trigger
+              className={avatarStyles.trigger}
+              aria-label={Locale.Mask.Config.Avatar}
+            >
+              <MaskAvatar avatar={props.mask.avatar} model={props.mask.modelConfig.model} />
+            </Popover.Trigger>
+            <PopoverContent className={avatarStyles.picker}>
               <AvatarPicker
                 onEmojiClick={(emoji) => {
                   props.updateMask((mask) => (mask.avatar = emoji));
-                  setShowPicker(false);
+                  setShowAvatarPicker(false);
                 }}
-              ></AvatarPicker>
-            }
-            open={showPicker}
-            onClose={() => setShowPicker(false)}
-          >
-            <div
-              tabIndex={0}
-              aria-label={Locale.Mask.Config.Avatar}
-              onClick={() => setShowPicker(true)}
-              style={{ cursor: "pointer" }}
-            >
-              <MaskAvatar avatar={props.mask.avatar} model={props.mask.modelConfig.model} />
-            </div>
-          </Popover>
+              />
+            </PopoverContent>
+          </Popover.Root>
         </ListItem>
         <ListItem title={Locale.Mask.Config.Name}>
           <input
@@ -202,7 +207,7 @@ export function MaskConfig(props: {
               checked={props.mask.syncGlobalConfig}
               onChange={async (e) => {
                 const checked = e.currentTarget.checked;
-                if (checked && (await showConfirm(Locale.Mask.Config.Sync.Confirm))) {
+                if (checked && (await confirm(Locale.Mask.Config.Sync.Confirm))) {
                   props.updateMask((mask) => {
                     mask.syncGlobalConfig = checked;
                     mask.modelConfig = { ...globalConfig.modelConfig };
@@ -329,76 +334,77 @@ export function ContextPrompts<T extends Conversation.SerializedMessage>(props: 
   };
 
   return (
-    <>
-      <div className={contextStyles["context-prompt"]} style={{ marginBottom: 20 }}>
-        <DragDropContext onDragEnd={onDragEnd}>
-          <Droppable droppableId="context-prompt-list">
-            {(provided) => (
-              <div ref={provided.innerRef} {...provided.droppableProps}>
-                {context.map((c, i) => (
-                  <Draggable draggableId={c.id || i.toString()} index={i} key={c.id}>
-                    {(provided) => (
+    <div className={contextStyles["context-prompt"]} style={{ marginBottom: 20 }}>
+      <DragDropContext onDragEnd={onDragEnd}>
+        <Droppable droppableId="context-prompt-list">
+          {(provided) => (
+            <div ref={provided.innerRef} {...provided.droppableProps}>
+              {context.map((c, i) => (
+                <Draggable draggableId={c.id || i.toString()} index={i} key={c.id}>
+                  {(provided) => (
+                    <div
+                      ref={provided.innerRef}
+                      {...provided.draggableProps}
+                      {...provided.dragHandleProps}
+                    >
+                      <ContextPromptItem
+                        index={i}
+                        prompt={c}
+                        update={(prompt) => updateContextPrompt(i, prompt)}
+                        remove={() => removeContextPrompt(i)}
+                      />
                       <div
-                        ref={provided.innerRef}
-                        {...provided.draggableProps}
-                        {...provided.dragHandleProps}
+                        className={contextStyles["context-prompt-insert"]}
+                        onClick={() => {
+                          addContextPrompt(
+                            props.createPrompt({
+                              role: "user",
+                              content: "",
+                              date: new Date().toLocaleString(),
+                            }),
+                            i + 1,
+                          );
+                        }}
                       >
-                        <ContextPromptItem
-                          index={i}
-                          prompt={c}
-                          update={(prompt) => updateContextPrompt(i, prompt)}
-                          remove={() => removeContextPrompt(i)}
-                        />
-                        <div
-                          className={contextStyles["context-prompt-insert"]}
-                          onClick={() => {
-                            addContextPrompt(
-                              props.createPrompt({
-                                role: "user",
-                                content: "",
-                                date: new Date().toLocaleString(),
-                              }),
-                              i + 1,
-                            );
-                          }}
-                        >
-                          <AddIcon />
-                        </div>
+                        <AddIcon />
                       </div>
-                    )}
-                  </Draggable>
-                ))}
-                {provided.placeholder}
-              </div>
-            )}
-          </Droppable>
-        </DragDropContext>
+                    </div>
+                  )}
+                </Draggable>
+              ))}
+              {provided.placeholder}
+            </div>
+          )}
+        </Droppable>
+      </DragDropContext>
 
-        {props.context.length === 0 && (
-          <div className={contextStyles["context-prompt-row"]}>
-            <IconButton
-              icon={<AddIcon />}
-              text={Locale.Context.Add}
-              className={contextStyles["context-prompt-button"]}
-              onClick={() =>
-                addContextPrompt(
-                  props.createPrompt({
-                    role: "user",
-                    content: "",
-                    date: "",
-                  }),
-                  props.context.length,
-                )
-              }
-            />
-          </div>
-        )}
-      </div>
-    </>
+      {props.context.length === 0 && (
+        <div className={contextStyles["context-prompt-row"]}>
+          <IconButton
+            icon={<AddIcon />}
+            text={Locale.Context.Add}
+            className={contextStyles["context-prompt-button"]}
+            onClick={() =>
+              addContextPrompt(
+                props.createPrompt({
+                  role: "user",
+                  content: "",
+                  date: "",
+                }),
+                props.context.length,
+              )
+            }
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
 export function MaskPage() {
+  const editor = useModalState<{ id: string }>();
+  const confirm = useConfirm();
+
   const navigate = useNavigate();
 
   const maskStore = useMaskStore();
@@ -408,24 +414,10 @@ export function MaskPage() {
 
   const allMasks = maskStore.getAll().filter((m) => !filterLang || m.lang === filterLang);
 
-  const [searchMasks, setSearchMasks] = useState<Mask[]>([]);
   const [searchText, setSearchText] = useState("");
-  const masks = searchText.length > 0 ? searchMasks : allMasks;
-
-  // refactored already, now it accurate
-  const onSearch = (text: string) => {
-    setSearchText(text);
-    if (text.length > 0) {
-      const result = allMasks.filter((m) => m.name.toLowerCase().includes(text.toLowerCase()));
-      setSearchMasks(result);
-    } else {
-      setSearchMasks(allMasks);
-    }
-  };
-
-  const [editingMaskId, setEditingMaskId] = useState<string | undefined>();
-  const editingMask = maskStore.get(editingMaskId) ?? BUILTIN_MASK_STORE.get(editingMaskId);
-  const closeMaskModal = () => setEditingMaskId(undefined);
+  const masks = allMasks.filter((mask) =>
+    mask.name.toLowerCase().includes(searchText.toLowerCase()),
+  );
 
   const downloadAll = () => {
     downloadAs(JSON.stringify(masks.filter((v) => !v.builtin)), FileName.Masks);
@@ -453,7 +445,7 @@ export function MaskPage() {
 
   return (
     <ErrorBoundary>
-      <div className={styles["mask-page"]}>
+      <div className={styles["page"]}>
         <div className="window-header">
           <div className="window-header-title">
             <div className="window-header-main-title">{Locale.Mask.Page.Title}</div>
@@ -479,17 +471,17 @@ export function MaskPage() {
           </div>
         </div>
 
-        <div className={styles["mask-page-body"]}>
-          <div className={styles["mask-filter"]}>
+        <div className={styles["body"]}>
+          <div className={styles["filter"]}>
             <input
               type="text"
               className={styles["search-bar"]}
               placeholder={Locale.Mask.Page.Search}
               autoFocus
-              onInput={(e) => onSearch(e.currentTarget.value)}
+              onInput={(e) => setSearchText(e.currentTarget.value)}
             />
             <Select
-              className={styles["mask-filter-lang"]}
+              className={maskStyles.language}
               value={filterLang ?? Locale.Settings.Lang.All}
               onChange={(e) => {
                 const value = e.currentTarget.value;
@@ -511,33 +503,33 @@ export function MaskPage() {
             </Select>
 
             <IconButton
-              className={styles["mask-create"]}
+              className={styles["create"]}
               icon={<AddIcon />}
               text={Locale.Mask.Page.Create}
               onClick={() => {
                 const createdMask = maskStore.create();
-                setEditingMaskId(createdMask.id);
+                editor.show({ id: createdMask.id });
               }}
             />
           </div>
 
           <div>
             {masks.map((m) => (
-              <div className={styles["mask-item"]} key={m.id}>
-                <div className={styles["mask-header"]}>
-                  <div className={styles["mask-icon"]}>
+              <div className={styles["item"]} key={m.id}>
+                <div className={styles["header"]}>
+                  <div className={styles["icon"]}>
                     <MaskAvatar avatar={m.avatar} model={m.modelConfig.model} />
                   </div>
-                  <div className={styles["mask-title"]}>
-                    <div className={styles["mask-name"]}>{m.name}</div>
-                    <div className={clsx(styles["mask-info"], "one-line")}>
+                  <div className={styles["title"]}>
+                    <div className={styles["name"]}>{m.name}</div>
+                    <div className={clsx(styles["info"], "one-line")}>
                       {`${Locale.Mask.Item.Info(m.context.length)} / ${
                         ALL_LANG_OPTIONS[m.lang]
                       } / ${m.modelConfig.model}`}
                     </div>
                   </div>
                 </div>
-                <div className={styles["mask-actions"]}>
+                <div className={styles["actions"]}>
                   <IconButton
                     icon={<AddIcon />}
                     text={Locale.Mask.Item.Chat}
@@ -546,25 +538,17 @@ export function MaskPage() {
                       navigate(Path.Chat);
                     }}
                   />
-                  {m.builtin ? (
-                    <IconButton
-                      icon={<EyeIcon />}
-                      text={Locale.Mask.Item.View}
-                      onClick={() => setEditingMaskId(m.id)}
-                    />
-                  ) : (
-                    <IconButton
-                      icon={<EditIcon />}
-                      text={Locale.Mask.Item.Edit}
-                      onClick={() => setEditingMaskId(m.id)}
-                    />
-                  )}
+                  <IconButton
+                    icon={m.builtin ? <EyeIcon /> : <EditIcon />}
+                    text={m.builtin ? Locale.Mask.Item.View : Locale.Mask.Item.Edit}
+                    onClick={() => editor.show({ id: m.id })}
+                  />
                   {!m.builtin && (
                     <IconButton
                       icon={<DeleteIcon />}
                       text={Locale.Mask.Item.Delete}
                       onClick={async () => {
-                        if (await showConfirm(Locale.Mask.Item.DeleteConfirm)) {
+                        if (await confirm(Locale.Mask.Item.DeleteConfirm)) {
                           maskStore.delete(m.id);
                         }
                       }}
@@ -577,52 +561,57 @@ export function MaskPage() {
         </div>
       </div>
 
-      {editingMask && (
-        <div className="modal-mask">
-          <Modal
-            title={Locale.Mask.EditModal.Title(editingMask?.builtin)}
-            onClose={closeMaskModal}
-            actions={[
-              <IconButton
-                icon={<DownloadIcon />}
-                text={Locale.Mask.EditModal.Download}
-                key="export"
-                onClick={() => downloadAs(JSON.stringify(editingMask), `${editingMask.name}.json`)}
-              />,
-              <IconButton
-                key="copy"
-                icon={<CopyIcon />}
-                text={Locale.Mask.EditModal.Clone}
-                onClick={() => {
-                  navigate(Path.Masks);
-                  maskStore.create(editingMask);
-                  setEditingMaskId(undefined);
-                }}
-              />,
-            ]}
-          >
-            <MaskConfig
-              mask={editingMask}
-              contextTitle={Locale.Context.PresetTitle}
-              updateMask={(updater) => maskStore.updateMask(editingMaskId!, updater)}
-              contextEditor={
-                <ContextPrompts
-                  context={editingMask.context}
-                  createPrompt={Conversation.createSerializedMessage}
-                  updateContext={(updater) =>
-                    maskStore.updateMask(editingMaskId!, (mask) => {
-                      const context = mask.context.slice();
-                      updater(context);
-                      mask.context = context;
-                    })
-                  }
-                />
-              }
-              readonly={editingMask.builtin}
-            />
-          </Modal>
-        </div>
-      )}
+      <Modal {...editor.modalProps}>{editor.data && <MaskEditor {...editor.data} />}</Modal>
     </ErrorBoundary>
+  );
+}
+
+function MaskEditor({ id }: { id: string }) {
+  const maskStore = useMaskStore();
+  const navigate = useNavigate();
+  const editingMaskId = id;
+  const editingMask = maskStore.get(id) ?? BUILTIN_MASK_STORE.get(id);
+  return (
+    <DialogSurface
+      title={Locale.Mask.EditModal.Title(editingMask?.builtin)}
+      actions={[
+        <IconButton
+          icon={<DownloadIcon />}
+          text={Locale.Mask.EditModal.Download}
+          key="export"
+          onClick={() => downloadAs(JSON.stringify(editingMask), `${editingMask.name}.json`)}
+        />,
+        <IconButton
+          key="copy"
+          render={<Dialog.Close />}
+          icon={<CopyIcon />}
+          text={Locale.Mask.EditModal.Clone}
+          onClick={() => {
+            navigate(Path.Masks);
+            maskStore.create(editingMask);
+          }}
+        />,
+      ]}
+    >
+      <MaskConfig
+        mask={editingMask}
+        contextTitle={Locale.Context.PresetTitle}
+        updateMask={(updater) => maskStore.updateMask(editingMaskId!, updater)}
+        contextEditor={
+          <ContextPrompts
+            context={editingMask.context}
+            createPrompt={Conversation.createSerializedMessage}
+            updateContext={(updater) =>
+              maskStore.updateMask(editingMaskId!, (mask) => {
+                const context = mask.context.slice();
+                updater(context);
+                mask.context = context;
+              })
+            }
+          />
+        }
+        readonly={editingMask.builtin}
+      />
+    </DialogSurface>
   );
 }

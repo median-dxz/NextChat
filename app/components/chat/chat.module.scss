@@ -51,6 +51,7 @@
   width: calc(100% - 40px);
 
   .prompt-toast-inner {
+    font-family: inherit;
     display: flex;
     justify-content: center;
     align-items: center;
@@ -71,34 +72,17 @@
   }
 }
 
-.chat {
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  height: 100%;
-}
-
-.chat-body {
-  flex: 1;
-  overflow: auto;
-  overflow-x: hidden;
-  padding: 20px;
-  padding-bottom: 40px;
-  position: relative;
-  overscroll-behavior: none;
-}
-
 .chat-body-main-title {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-family: inherit;
+  color: inherit;
+  text-align: inherit;
   cursor: pointer;
 
   &:hover {
     text-decoration: underline;
-  }
-}
-
-@media only screen and (max-width: 600px) {
-  .chat-body-title {
-    text-align: center;
   }
 }
 
@@ -127,6 +111,7 @@
   position: relative;
 
   .chat-message-actions {
+    --action-wrap: nowrap;
     position: absolute;
     inset-block-start: 0;
     inset-inline-start: calc(100% + 10px);
@@ -450,6 +435,7 @@
 }
 
 .chat-input-panel {
+  --action-bottom-spacing: 10px;
   position: relative;
   width: 100%;
   padding: 20px;

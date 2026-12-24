@@ -1,8 +1,10 @@
+import { toastManager } from "../components/overlay-toast";
+import { safeLocalStorage } from "../utils/local-storage";
 import { nanoid } from "nanoid";
 
-import { getMessageText, isDalle3, safeLocalStorage, trimTopic } from "../utils";
+import { getMessageText, isDalle3, trimTopic } from "../utils";
 import { requestText } from "../client/request-text";
-import { showToast } from "../components/ui-lib";
+
 import { ClientApi } from "../client/api";
 
 import { executeMcpAction, isMcpEnabled } from "@/app/mcp/actions";
@@ -404,13 +406,14 @@ export const useChatStore = createPersistStore(
         get().selectSession(limit(i + delta));
       },
 
-      deleteSession(index: number) {
-        const deletingLastSession = get().sessions.length === 1;
-        const deletedSession = get().sessions.at(index);
-
-        if (!deletedSession) return;
-
+      deleteSession(sessionId: string) {
         const sessions = get().sessions.slice();
+        const index = sessions.findIndex((session) => session.id === sessionId);
+        // Sync may remove the target while confirmation is pending.
+        if (index === -1) return;
+
+        const deletedSession = sessions[index];
+        const deletingLastSession = sessions.length === 1;
         sessions.splice(index, 1);
 
         const currentIndex = get().currentSessionIndex;
@@ -433,16 +436,17 @@ export const useChatStore = createPersistStore(
         }));
         edits.get(deletedSession.id)?.release();
 
-        showToast(
-          Locale.Home.DeleteToast,
-          {
-            text: Locale.Home.Revert,
+        const toastId = toastManager.add({
+          title: Locale.Home.DeleteToast,
+          actionProps: {
+            children: Locale.Home.Revert,
             onClick() {
+              toastManager.close(toastId);
               set(() => restoreState);
             },
           },
-          5000,
-        );
+          timeout: 5000,
+        });
       },
 
       currentSession() {
@@ -674,13 +678,11 @@ export const useChatStore = createPersistStore(
             });
           });
         globalMemoryJobs.set(sessionId, execution);
-        return execution
-          .catch((error) => console.error("[Global Memory]", error))
-          .finally(() => {
-            if (globalMemoryJobs.get(sessionId) === execution) {
-              globalMemoryJobs.delete(sessionId);
-            }
-          });
+        return execution.finally(() => {
+          if (globalMemoryJobs.get(sessionId) === execution) {
+            globalMemoryJobs.delete(sessionId);
+          }
+        });
       },
 
       deleteMessage(sessionId: string, messageId: string) {
@@ -856,7 +858,12 @@ export const useChatStore = createPersistStore(
                     isMcpResponse: true,
                   });
                 })
-                .catch((error) => showToast("MCP execution failed", error));
+                .catch((error) =>
+                  toastManager.add({
+                    title: "MCP execution failed",
+                    description: error instanceof Error ? error.message : String(error),
+                  }),
+                );
             }
           } catch (error) {
             console.error("[Check MCP JSON]", error);
@@ -914,7 +921,9 @@ export const useChatStore = createPersistStore(
               .catch((error) => console.error("[Node Summary]", error));
           }
           if (session.globalMemory.enabled) {
-            void get().updateGlobalMemory(session.id);
+            void get()
+              .updateGlobalMemory(session.id)
+              .catch((error) => console.error("[Global Memory]", error));
           }
         },
       },

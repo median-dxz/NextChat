@@ -1,3 +1,7 @@
+import { useModalState } from "./use-modal-state";
+
+import { toastManager } from "./overlay-toast";
+import { Modal, DialogSurface } from "./modal";
 import { useEffect, useState, useRef, useMemo, forwardRef, useImperativeHandle } from "react";
 import { useParams } from "react-router";
 import { IconButton } from "./button";
@@ -9,7 +13,7 @@ import GithubIcon from "../icons/github.svg";
 import LoadingButtonIcon from "../icons/loading.svg";
 import ReloadButtonIcon from "../icons/reload.svg";
 import Locale from "../locales";
-import { Modal, showToast } from "./ui-lib";
+
 import { copyToClipboard, downloadAs } from "../utils";
 import { Path, ApiPath, REPO_URL } from "@/app/constant";
 import { Loading } from "./home";
@@ -108,13 +112,14 @@ export function ArtifactsShareButton({
   style?: any;
   fileName?: string;
 }) {
+  const { data, show, close, modalProps } = useModalState<{
+    id: string;
+    code: string;
+  }>();
+  const shareUrl = data ? [location.origin, "#", Path.Artifacts, "/", data.id].join("") : "";
+
   const [loading, setLoading] = useState(false);
-  const [name, setName] = useState(id);
-  const [show, setShow] = useState(false);
-  const shareUrl = useMemo(
-    () => [location.origin, "#", Path.Artifacts, "/", name].join(""),
-    [name],
-  );
+
   const upload = (code: string) =>
     id
       ? Promise.resolve({ id })
@@ -130,7 +135,7 @@ export function ArtifactsShareButton({
             throw Error();
           })
           .catch((e) => {
-            showToast(Locale.Export.Artifacts.Error);
+            toastManager.add({ title: Locale.Export.Artifacts.Error });
           });
   return (
     <>
@@ -140,39 +145,36 @@ export function ArtifactsShareButton({
           title={Locale.Export.Artifacts.Title}
           onClick={() => {
             if (loading) return;
+
+            const code = getCode();
             setLoading(true);
-            upload(getCode())
+
+            upload(code)
               .then((res) => {
                 if (res?.id) {
-                  setShow(true);
-                  setName(res?.id);
+                  show({ id: res.id, code });
                 }
               })
               .finally(() => setLoading(false));
           }}
         />
       </div>
-      {show && (
-        <div className="modal-mask">
-          <Modal
+      <Modal {...modalProps}>
+        {data && (
+          <DialogSurface
             title={Locale.Export.Artifacts.Title}
-            onClose={() => setShow(false)}
             actions={[
               <IconButton
                 key="download"
                 icon={<DownloadIcon />}
                 text={Locale.Export.Download}
-                onClick={() => {
-                  downloadAs(getCode(), `${fileName || name}.html`).then(() => setShow(false));
-                }}
+                onClick={() => downloadAs(data.code, `${fileName || data.id}.html`).then(close)}
               />,
               <IconButton
                 key="copy"
                 icon={<CopyIcon />}
                 text={Locale.Chat.Actions.Copy}
-                onClick={() => {
-                  copyToClipboard(shareUrl).then(() => setShow(false));
-                }}
+                onClick={() => copyToClipboard(shareUrl).then(close)}
               />,
             ]}
           >
@@ -181,9 +183,9 @@ export function ArtifactsShareButton({
                 {shareUrl}
               </a>
             </div>
-          </Modal>
-        </div>
-      )}
+          </DialogSurface>
+        )}
+      </Modal>
     </>
   );
 }
@@ -207,7 +209,7 @@ export function Artifacts() {
         .then((res) => res.text())
         .then(setCode)
         .catch((e) => {
-          showToast(Locale.Export.Artifacts.Error);
+          toastManager.add({ title: Locale.Export.Artifacts.Error });
         });
     }
   }, [id]);

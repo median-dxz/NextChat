@@ -1,3 +1,5 @@
+import { toastManager } from "./overlay-toast";
+import { DialogSurface } from "./modal";
 /* eslint-disable @next/next/no-img-element */
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
@@ -5,7 +7,7 @@ import clsx from "clsx";
 import { toBlob, toPng } from "html-to-image";
 import dynamic from "next/dynamic";
 import NextImage from "next/image";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Conversation } from "@/app/utils/conversation";
 
@@ -29,7 +31,7 @@ import { Avatar } from "./emoji";
 import { MaskAvatar } from "./mask";
 import { MessageSelector, useMessageSelector } from "./message-selector";
 import styles from "./exporter.module.scss";
-import { List, ListItem, Modal, Select, showImageModal, showToast } from "./ui-lib";
+import { List, ListItem, Select } from "./ui-lib";
 
 const Markdown = dynamic(async () => (await import("./markdown")).Markdown, {
   loading: () => <LoadingIcon />,
@@ -47,30 +49,33 @@ export function getExportMessageContent(
   return formatReasoningForExport(content, message.reasoning, Locale.Chat.Reasoning);
 }
 
-export function ExportMessageModal(props: { onClose: () => void }) {
+interface ExporterProps {
+  sessionId: string;
+  active: boolean;
+  onOpenImage: (src: string | Blob) => void;
+}
+
+export function ExportMessageModal(props: ExporterProps) {
   return (
-    <div className="modal-mask">
-      <Modal
-        title={Locale.Export.Title}
-        onClose={props.onClose}
-        footer={
-          <div
-            style={{
-              width: "100%",
-              textAlign: "center",
-              fontSize: 14,
-              opacity: 0.5,
-            }}
-          >
-            {Locale.Exporter.Description.Title}
-          </div>
-        }
-      >
-        <div style={{ minHeight: "40vh" }}>
-          <MessageExporter />
+    <DialogSurface
+      title={Locale.Export.Title}
+      footer={
+        <div
+          style={{
+            width: "100%",
+            textAlign: "center",
+            fontSize: 14,
+            opacity: 0.5,
+          }}
+        >
+          {Locale.Exporter.Description.Title}
         </div>
-      </Modal>
-    </div>
+      }
+    >
+      <div style={{ minHeight: "40vh" }}>
+        <MessageExporter {...props} />
+      </div>
+    </DialogSurface>
   );
 }
 
@@ -94,12 +99,14 @@ function useSteps(
   };
 }
 
-function Steps<
-  T extends {
+function Steps(props: {
+  steps: Array<{
     name: string;
     value: string;
-  }[],
->(props: { steps: T; onStepChange?: (index: number) => void; index: number }) {
+  }>;
+  onStepChange: (index: number) => void;
+  index: number;
+}) {
   const steps = props.steps;
   const stepCount = steps.length;
 
@@ -123,7 +130,7 @@ function Steps<
                 [styles["step-current"]]: i === props.index,
               })}
               onClick={() => {
-                props.onStepChange?.(i);
+                props.onStepChange(i);
               }}
               role="button"
             >
@@ -137,7 +144,7 @@ function Steps<
   );
 }
 
-export function MessageExporter() {
+export function MessageExporter(props: ExporterProps) {
   const steps = [
     {
       name: Locale.Export.Steps.Select,
@@ -165,7 +172,7 @@ export function MessageExporter() {
   }
 
   const chatStore = useChatStore();
-  const session = chatStore.currentSession();
+  const session = chatStore.sessions.find((item) => item.id === props.sessionId)!;
   const { selection, updateSelection } = useMessageSelector();
   const selectedMessages = useMemo(() => {
     const ret: Conversation.SerializedMessage[] = [];
@@ -175,31 +182,19 @@ export function MessageExporter() {
     ret.push(...session.messages.filter((m) => selection.has(m.id)));
     return ret;
   }, [exportConfig.includeContext, session.messages, session.pinnedInputs, selection]);
-  function preview() {
-    if (exportConfig.format === "text") {
-      return (
-        <MarkdownPreviewer
-          messages={selectedMessages}
-          topic={session.topic}
-          includeReasoning={exportConfig.includeReasoning}
-        />
-      );
-    } else if (exportConfig.format === "json") {
-      return (
-        <JsonPreviewer
-          messages={selectedMessages}
-          topic={session.topic}
-          includeReasoning={exportConfig.includeReasoning}
-        />
-      );
-    } else {
-      return (
-        <ImagePreviewer
-          messages={selectedMessages}
-          topic={session.topic}
-          includeReasoning={exportConfig.includeReasoning}
-        />
-      );
+  function renderPreview() {
+    const previewProps = {
+      messages: selectedMessages,
+      topic: session.topic,
+      includeReasoning: exportConfig.includeReasoning,
+    };
+    switch (exportConfig.format) {
+      case "text":
+        return <MarkdownPreviewer {...previewProps} />;
+      case "json":
+        return <JsonPreviewer {...previewProps} />;
+      case "image":
+        return <ImagePreviewer {...previewProps} {...props} />;
     }
   }
   return (
@@ -251,10 +246,15 @@ export function MessageExporter() {
             />
           </ListItem>
         </List>
-        <MessageSelector selection={selection} updateSelection={updateSelection} defaultSelectAll />
+        <MessageSelector
+          sessionId={props.sessionId}
+          selection={selection}
+          updateSelection={updateSelection}
+          defaultSelectAll
+        />
       </div>
       {currentStep.value === "preview" && (
-        <div className={styles["message-exporter-body"]}>{preview()}</div>
+        <div className={styles["message-exporter-body"]}>{renderPreview()}</div>
       )}
     </>
   );
@@ -279,54 +279,55 @@ export function PreviewActions(props: {
   );
 }
 
-export function ImagePreviewer(props: {
+interface PreviewProps {
   messages: Conversation.SerializedMessage[];
   topic: string;
   includeReasoning: boolean;
-}) {
+}
+
+export function ImagePreviewer(props: PreviewProps & ExporterProps) {
+  const requestScope = useRef(0);
+  useEffect(
+    () => () => {
+      requestScope.current++;
+    },
+    [props.sessionId, props.active],
+  );
+
   const chatStore = useChatStore();
-  const session = chatStore.currentSession();
+  const session = chatStore.sessions.find((item) => item.id === props.sessionId)!;
   const mask = session.mask;
   const config = useAppConfig();
 
   const previewRef = useRef<HTMLDivElement>(null);
 
-  const copy = () => {
-    showToast(Locale.Export.Image.Toast);
-    const dom = previewRef.current;
-    if (!dom) return;
-    toBlob(dom).then((blob) => {
-      if (!blob) return;
-      try {
-        navigator.clipboard
-          .write([
-            new ClipboardItem({
-              "image/png": blob,
-            }),
-          ])
-          .then(() => {
-            showToast(Locale.Copy.Success);
-            refreshPreview();
-          });
-      } catch (e) {
-        console.error("[Copy Image] ", e);
-        showToast(Locale.Copy.Failed);
-      }
-    });
+  const copy = async () => {
+    toastManager.add({ title: Locale.Export.Image.Toast });
+    try {
+      const blob = await toBlob(previewRef.current!);
+      if (!blob) throw Error("Image export returned no data.");
+
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      toastManager.add({ title: Locale.Copy.Success });
+      refreshPreview();
+    } catch (error) {
+      console.error("[Copy Image] ", error);
+      toastManager.add({ title: Locale.Copy.Failed });
+    }
   };
 
   const isMobile = useMobileScreen();
 
   const download = async () => {
-    showToast(Locale.Export.Image.Toast);
-    const dom = previewRef.current;
-    if (!dom) return;
+    const scope = requestScope.current;
+    toastManager.add({ title: Locale.Export.Image.Toast });
+    const dom = previewRef.current!;
 
     const isApp = getClientConfig()?.isApp;
 
     try {
       const blob = await toPng(dom);
-      if (!blob) return;
+      if (!blob) throw Error("Image export returned no data.");
 
       if (isMobile || (isApp && window.__TAURI__)) {
         if (isApp && window.__TAURI__) {
@@ -349,12 +350,12 @@ export function ImagePreviewer(props: {
             const buffer = await response.arrayBuffer();
             const uint8Array = new Uint8Array(buffer);
             await writeFile(result, uint8Array);
-            showToast(Locale.Download.Success);
+            toastManager.add({ title: Locale.Download.Success });
           } else {
-            showToast(Locale.Download.Failed);
+            toastManager.add({ title: Locale.Download.Failed });
           }
         } else {
-          showImageModal(blob);
+          if (scope === requestScope.current) props.onOpenImage(blob);
         }
       } else {
         const link = document.createElement("a");
@@ -364,7 +365,8 @@ export function ImagePreviewer(props: {
         refreshPreview();
       }
     } catch (error) {
-      showToast(Locale.Download.Failed);
+      console.error("[Download Image]", error);
+      toastManager.add({ title: Locale.Download.Failed });
     }
   };
 
@@ -466,11 +468,7 @@ export function ImagePreviewer(props: {
   );
 }
 
-export function MarkdownPreviewer(props: {
-  messages: Conversation.SerializedMessage[];
-  topic: string;
-  includeReasoning: boolean;
-}) {
+export function MarkdownPreviewer(props: PreviewProps) {
   const mdText =
     `# ${props.topic}\n\n` +
     props.messages
@@ -490,18 +488,14 @@ export function MarkdownPreviewer(props: {
   return (
     <>
       <PreviewActions copy={copy} download={download} showCopy={true} />
-      <div className="markdown-body">
-        <pre className={styles["export-content"]}>{mdText}</pre>
+      <div className={clsx("markdown-body", styles["markdown-preview"])}>
+        <pre>{mdText}</pre>
       </div>
     </>
   );
 }
 
-export function JsonPreviewer(props: {
-  messages: Conversation.SerializedMessage[];
-  topic: string;
-  includeReasoning: boolean;
-}) {
+export function JsonPreviewer(props: PreviewProps) {
   const msgs = {
     messages: [
       {

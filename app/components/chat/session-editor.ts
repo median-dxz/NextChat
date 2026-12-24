@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { toastManager } from "../overlay-toast";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useChatStore } from "../../store/chat";
 import {
   ChatSessionEditor,
@@ -7,7 +8,6 @@ import {
 } from "../../store/chat-session-editor";
 import Locale from "../../locales";
 import { Conversation } from "../../utils/conversation";
-import { showToast } from "../ui-lib";
 
 interface EditScope {
   editor: ChatSessionEditor;
@@ -15,13 +15,10 @@ interface EditScope {
   summaryRequest: number;
 }
 
-export function useSessionEditor(onClose: () => void) {
-  const [sessionId] = useState(() => useChatStore.getState().currentSession().id);
+export function useSessionEditor(sessionId: string, active: boolean) {
   const session = useChatStore((store) => store.sessions.find((item) => item.id === sessionId));
   const [editor, setEditor] = useState<ChatSessionEditor>();
   const scope = useRef<EditScope | undefined>(undefined);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const [generatingKinds, setGeneratingKinds] = useState<Conversation.SummaryKind[]>([]);
 
   const publish = (current: EditScope, next: ChatSessionEditor) => {
@@ -44,35 +41,18 @@ export function useSessionEditor(onClose: () => void) {
     return { ...latest, ...draft.conversation.state, topic: draft.topic };
   };
 
-  const close = () => {
-    const current = scope.current;
-    scope.current = undefined;
-    current?.release();
-    onCloseRef.current();
-  };
-
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!active) return;
     const lease = useChatStore.getState().beginSessionEdit(sessionId);
     const current: EditScope = { ...lease, summaryRequest: 0 };
     scope.current = current;
     setEditor(current.editor);
-
-    const unsubscribe = useChatStore.subscribe((store) => {
-      if (scope.current !== current) return;
-
-      const latest = store.sessions.find((item) => item.id === sessionId);
-      if (!latest || store.sessions[store.currentSessionIndex]?.id !== sessionId) {
-        close();
-        return;
-      }
-    });
-
-    return () => {
-      unsubscribe();
-      if (scope.current === current) scope.current = undefined;
+    const release = () => {
+      scope.current = undefined;
       current.release();
     };
-  }, [sessionId]);
+    return release;
+  }, [sessionId, active]);
 
   const dispatch = (command: ChatSessionEditorCommand) => {
     const current = scope.current;
@@ -81,19 +61,20 @@ export function useSessionEditor(onClose: () => void) {
     try {
       publish(current, current.editor.apply(command));
     } catch (error) {
-      showToast(
-        error instanceof ExcludedNodeEditError
-          ? Locale.Chat.EditMessage.ExcludedNodeAffected
-          : error instanceof Error
-            ? error.message
-            : String(error),
-      );
+      toastManager.add({
+        title:
+          error instanceof ExcludedNodeEditError
+            ? Locale.Chat.EditMessage.ExcludedNodeAffected
+            : error instanceof Error
+              ? error.message
+              : String(error),
+      });
     }
   };
 
   const save = () => {
     const current = scope.current;
-    if (!current) return;
+    if (!current) return false;
 
     try {
       useChatStore.getState().updateSession(sessionId, (latest) => {
@@ -102,9 +83,10 @@ export function useSessionEditor(onClose: () => void) {
         latest.conversation = result.conversation;
       });
 
-      close();
+      return true;
     } catch (error) {
-      showToast(error instanceof Error ? error.message : String(error));
+      toastManager.add({ title: error instanceof Error ? error.message : String(error) });
+      return false;
     }
   };
 
@@ -136,7 +118,9 @@ export function useSessionEditor(onClose: () => void) {
         },
       );
     } catch (error) {
-      if (active()) showToast(error instanceof Error ? error.message : String(error));
+      if (active()) {
+        toastManager.add({ title: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
       if (active()) setGeneratingKinds([]);
     }
@@ -157,7 +141,6 @@ export function useSessionEditor(onClose: () => void) {
     session,
     dispatch,
     readDraftSession,
-    close,
     save,
     generateSummary,
     generatingKinds,

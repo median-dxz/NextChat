@@ -1,3 +1,5 @@
+import { useConfirm } from "./overlay-confirm";
+
 import { useEffect, useRef, useState } from "react";
 import { Path, SlotID } from "../constant";
 import { IconButton } from "./button";
@@ -14,7 +16,7 @@ import Locale from "../locales";
 import { useAppConfig, useChatStore } from "../store";
 import { MaskAvatar } from "./mask";
 import { useCommand } from "../command";
-import { showConfirm } from "./ui-lib";
+
 import { BUILTIN_MASK_STORE } from "../masks";
 import clsx from "clsx";
 
@@ -70,6 +72,8 @@ function useMaskGroup(masks: Mask[]) {
 }
 
 export function NewChat() {
+  const confirm = useConfirm();
+
   const chatStore = useChatStore();
   const maskStore = useMaskStore();
 
@@ -119,7 +123,7 @@ export function NewChat() {
           <IconButton
             text={Locale.NewChat.NotShow}
             onClick={async () => {
-              if (await showConfirm(Locale.NewChat.ConfirmNoShow)) {
+              if (await confirm(Locale.NewChat.ConfirmNoShow)) {
                 startChat();
                 config.update((config) => (config.dontShowMaskSplashScreen = true));
               }

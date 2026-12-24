@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { toastManager } from "../overlay-toast";
+import { useRef, useState } from "react";
 import { useChatStore } from "../../store/chat";
 import type { useSessionEditor } from "./session-editor";
-import { showToast } from "../ui-lib";
 
 export function useTitleGeneration(
   edit: Pick<ReturnType<typeof useSessionEditor>, "active" | "readDraftSession" | "dispatch">,
@@ -14,12 +14,6 @@ export function useTitleGeneration(
     setGeneratingTitle(false);
     edit.dispatch({ type: "set-topic", topic });
   };
-
-  useEffect(() => {
-    return () => {
-      requestId.current += 1;
-    };
-  }, []);
 
   const generateTitle = async () => {
     const request = ++requestId.current;
@@ -37,10 +31,10 @@ export function useTitleGeneration(
       }
     } catch (error) {
       if (active()) {
-        showToast(error instanceof Error ? error.message : String(error));
+        toastManager.add({ title: error instanceof Error ? error.message : String(error) });
       }
     } finally {
-      if (requestId.current === request) {
+      if (active()) {
         setGeneratingTitle(false);
       }
     }

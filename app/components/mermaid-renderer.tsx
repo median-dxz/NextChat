@@ -1,12 +1,16 @@
 "use client";
 
+import { useModalState } from "./use-modal-state";
+import { Modal, ImageDialog } from "./modal";
+import { Button } from "@base-ui/react/button";
+
 import { useEffect, useRef, useState } from "react";
 import mermaid from "mermaid";
 import clsx from "clsx";
 
-import { showImageModal } from "./ui-lib";
-
 export function MermaidRenderer({ code }: { code: string }) {
+  const image = useModalState<{ src: Blob }>();
+
   const ref = useRef<HTMLDivElement>(null);
   const [hasError, setHasError] = useState(false);
 
@@ -31,19 +35,23 @@ export function MermaidRenderer({ code }: { code: string }) {
 
     const text = new XMLSerializer().serializeToString(svg);
     const blob = new Blob([text], { type: "image/svg+xml" });
-    showImageModal(URL.createObjectURL(blob));
+    image.show({ src: blob });
   }
 
   if (hasError) return null;
 
   return (
-    <div
-      className={clsx("no-dark", "mermaid")}
-      style={{ cursor: "pointer", overflow: "auto" }}
-      ref={ref}
-      onClick={viewSvgInNewWindow}
-    >
-      {code}
-    </div>
+    <>
+      <Button
+        nativeButton={false}
+        render={<div ref={ref} />}
+        className={clsx("no-dark", "mermaid")}
+        style={{ cursor: "pointer", overflow: "auto" }}
+        onClick={viewSvgInNewWindow}
+      >
+        {code}
+      </Button>
+      <Modal {...image.modalProps}>{image.data && <ImageDialog {...image.data} />}</Modal>
+    </>
   );
 }

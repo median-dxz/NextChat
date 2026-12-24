@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Conversation } from "@/app/utils/conversation";
 
@@ -11,48 +11,6 @@ import { IconButton } from "./button";
 import { Avatar } from "./emoji";
 import { MaskAvatar } from "./mask";
 import styles from "./message-selector.module.scss";
-
-function useShiftRange() {
-  const [startIndex, setStartIndex] = useState<number>();
-  const [endIndex, setEndIndex] = useState<number>();
-  const [shiftDown, setShiftDown] = useState(false);
-
-  const onClickIndex = (index: number) => {
-    if (shiftDown && startIndex !== undefined) {
-      setEndIndex(index);
-    } else {
-      setStartIndex(index);
-      setEndIndex(undefined);
-    }
-  };
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Shift") return;
-      setShiftDown(true);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== "Shift") return;
-      setShiftDown(false);
-      setStartIndex(undefined);
-      setEndIndex(undefined);
-    };
-
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
-
-  return {
-    onClickIndex,
-    startIndex,
-    endIndex,
-  };
-}
 
 export function useMessageSelector() {
   const [selection, setSelection] = useState(new Set<string>());
@@ -69,6 +27,7 @@ export function useMessageSelector() {
 }
 
 export function MessageSelector(props: {
+  sessionId: string;
   selection: Set<string>;
   updateSelection: Updater<Set<string>>;
   defaultSelectAll?: boolean;
@@ -76,7 +35,7 @@ export function MessageSelector(props: {
 }) {
   const LATEST_COUNT = 4;
   const chatStore = useChatStore();
-  const session = chatStore.currentSession();
+  const session = chatStore.sessions.find((item) => item.id === props.sessionId)!;
   const isValid = (m: Conversation.Message) => m.content && !m.isError && !m.streaming;
   const messages = useMemo(
     () =>
@@ -92,22 +51,14 @@ export function MessageSelector(props: {
   const config = useAppConfig();
 
   const [searchInput, setSearchInput] = useState("");
-  const [searchIds, setSearchIds] = useState(new Set<string>());
-  const isInSearchResult = (id: string) => {
-    return searchInput.length === 0 || searchIds.has(id);
-  };
-  const doSearch = (text: string) => {
-    const searchResults = new Set<string>();
-    if (text.length > 0) {
-      messages.forEach((m) =>
-        getMessageText(m.content).includes(text) ? searchResults.add(m.id!) : null,
-      );
-    }
-    setSearchIds(searchResults);
-  };
-
-  // for range selection
-  const { startIndex, endIndex, onClickIndex } = useShiftRange();
+  const rangeStart = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Shift") rangeStart.current = undefined;
+    };
+    window.addEventListener("keyup", onKeyUp);
+    return () => window.removeEventListener("keyup", onKeyUp);
+  }, []);
 
   const selectAll = () => {
     props.updateSelection((selection) => messages.forEach((m) => selection.add(m.id!)));
@@ -120,19 +71,6 @@ export function MessageSelector(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    if (startIndex === undefined || endIndex === undefined) {
-      return;
-    }
-    const [start, end] = [startIndex, endIndex].sort((a, b) => a - b);
-    props.updateSelection((selection) => {
-      for (let i = start; i <= end; i += 1) {
-        selection.add(messages[i].id ?? i);
-      }
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startIndex, endIndex]);
-
   return (
     <div className={styles["message-selector"]}>
       <div className={styles["message-filter"]}>
@@ -141,10 +79,7 @@ export function MessageSelector(props: {
           placeholder={Locale.Select.Search}
           className={clsx(styles["filter-item"], styles["search-bar"])}
           value={searchInput}
-          onInput={(e) => {
-            setSearchInput(e.currentTarget.value);
-            doSearch(e.currentTarget.value);
-          }}
+          onInput={(e) => setSearchInput(e.currentTarget.value)}
         ></input>
 
         <div className={styles["actions"]}>
@@ -173,7 +108,7 @@ export function MessageSelector(props: {
 
       <div className={styles["messages"]}>
         {messages.map((m, i) => {
-          if (!isInSearchResult(m.id!)) return null;
+          if (searchInput && !getMessageText(m.content).includes(searchInput)) return null;
           const id = m.id ?? i;
           const isSelected = props.selection.has(id);
 
@@ -183,11 +118,18 @@ export function MessageSelector(props: {
                 [styles["message-selected"]]: props.selection.has(m.id!),
               })}
               key={i}
-              onClick={() => {
+              onClick={(event) => {
                 props.updateSelection((selection) => {
-                  selection.has(id) ? selection.delete(id) : selection.add(id);
+                  if (event.shiftKey && rangeStart.current !== undefined) {
+                    const start = Math.min(rangeStart.current, i);
+                    const end = Math.max(rangeStart.current, i);
+                    for (let index = start; index <= end; index++)
+                      selection.add(messages[index].id);
+                  } else {
+                    selection.has(id) ? selection.delete(id) : selection.add(id);
+                    rangeStart.current = i;
+                  }
                 });
-                onClickIndex(i);
               }}
             >
               <div className={styles["avatar"]}>

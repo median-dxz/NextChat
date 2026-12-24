@@ -18,6 +18,7 @@ import { FullScreen } from "./ui-lib";
 import { ArtifactsShareButton, HTMLPreview, HTMLPreviewHandler } from "./artifacts";
 import { useChatStore } from "../store";
 import { IconButton } from "./button";
+import styles from "./markdown.module.scss";
 
 import { useAppConfig } from "../store/config";
 import clsx from "clsx";
@@ -93,7 +94,7 @@ export function PreCode(props: { children?: React.ReactNode }) {
       </pre>
       {mermaidCode.length > 0 && <MermaidRenderer code={mermaidCode} key={mermaidCode} />}
       {htmlCode.length > 0 && enableArtifacts && (
-        <FullScreen className="no-dark html" right={70}>
+        <FullScreen className={clsx("no-dark", styles.html)} right={70}>
           <ArtifactsShareButton
             style={{ position: "absolute", right: 20, top: 10 }}
             getCode={() => htmlCode}
