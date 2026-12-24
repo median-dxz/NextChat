@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { mergeProps } from "@base-ui/react/merge-props";
 import clsx from "clsx";
 import styles from "./action-button.module.scss";
 
@@ -37,25 +38,27 @@ export function ActionButton(
     };
   }, []);
 
-  const { text, icon, active, onClick, ...buttonProps } = props;
-  return (
-    <button
-      {...buttonProps}
-      type="button"
-      className={clsx(styles.button, "clickable", props.className, {
+  const { text, icon, active, ...buttonProps } = props;
+  const mergedProps = mergeProps<"button">(
+    // eslint-disable-next-line react-hooks/refs -- mergeProps composes handlers without invoking them, so refs are only accessed on events.
+    {
+      className: clsx(styles.button, "clickable", {
         [styles.active]: active,
         [styles.expanded]: expanded,
-      })}
-      onClick={(event) => {
-        onClick?.(event);
+      }),
+      style: {
+        "--icon-width": `${width.icon}px`,
+        "--full-width": `${width.full}px`,
+      } as React.CSSProperties,
+      onClick() {
         setTimeout(updateWidth, 1);
-      }}
-      onPointerEnter={(event: React.PointerEvent<HTMLButtonElement>) => {
+      },
+      onPointerEnter(event) {
         if (event.pointerType !== "touch") {
           updateWidth();
         }
-      }}
-      onTouchStart={() => {
+      },
+      onTouchStart() {
         updateWidth();
         isLongPressRef.current = false;
         if (timerRef.current) clearTimeout(timerRef.current);
@@ -64,8 +67,8 @@ export function ActionButton(
           isLongPressRef.current = true;
           setExpanded(true);
         }, 350);
-      }}
-      onTouchMove={(event: React.TouchEvent<HTMLButtonElement>) => {
+      },
+      onTouchMove(event) {
         const touch = event.touches[0];
         if (!touch) return;
         const rect = event.currentTarget.getBoundingClientRect();
@@ -82,8 +85,8 @@ export function ActionButton(
             setExpanded(false);
           }
         }
-      }}
-      onTouchEnd={(event: React.TouchEvent<HTMLButtonElement>) => {
+      },
+      onTouchEnd(event) {
         if (timerRef.current) clearTimeout(timerRef.current);
 
         if (isLongPressRef.current) {
@@ -92,24 +95,20 @@ export function ActionButton(
           setExpanded(false);
         }
         // Fast taps rely on native onClick to avoid premature modal mounting and ghost-click bleed
-      }}
-      onTouchCancel={() => {
+      },
+      onTouchCancel() {
         if (timerRef.current) clearTimeout(timerRef.current);
         isLongPressRef.current = false;
         setExpanded(false);
-      }}
-      onFocus={updateWidth}
-      onBlur={() => setExpanded(false)}
-      aria-label={text}
-      aria-pressed={active}
-      style={
-        {
-          "--icon-width": `${width.icon}px`,
-          "--full-width": `${width.full}px`,
-          ...props.style,
-        } as React.CSSProperties
-      }
-    >
+      },
+      onFocus: updateWidth,
+      onBlur: () => setExpanded(false),
+    },
+    buttonProps,
+  );
+
+  return (
+    <button {...mergedProps} type="button" aria-label={text} aria-pressed={active}>
       <>
         <div ref={iconRef} className={styles["icon"]}>
           {icon}
