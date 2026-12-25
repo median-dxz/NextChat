@@ -4,9 +4,8 @@ allowBuilds:
   esbuild: true
   sharp: true
   unrs-resolver: true
-peerDependencyRules:
-  allowedVersions:
-    eslint: '10'
-    typescript: '7'
 overrides:
   'next@16>postcss': 8.5.16
+  'eslint:peer': '10'
+  '@typescript-eslint/*@8>typescript:peer': '>=4.8.4 <6.1.0 || 7'
+  'typescript-eslint@8>typescript:peer': '>=4.8.4 <6.1.0 || 7'
