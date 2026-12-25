@@ -141,6 +141,7 @@ export function deserializeAppState(json: string): AppState {
     [StoreKey.Chat]: {
       ...data[StoreKey.Chat],
       sessions: data[StoreKey.Chat].sessions.map(restoreChatSession),
+      _hasHydrated: useChatStore.getState()._hasHydrated,
     },
   };
 }

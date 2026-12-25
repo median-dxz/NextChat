@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { combine, persist, createJSONStorage } from "zustand/middleware";
-import type { PersistOptions } from "zustand/middleware";
+import { combine, persist } from "zustand/middleware";
+import type { PersistOptions, PersistStorage } from "zustand/middleware";
 import { Updater } from "../typing";
 import { deepClone } from "./clone";
 import { indexedDBStorage } from "@/app/utils/indexedDB-storage";
@@ -19,6 +19,16 @@ type SetStoreState<T> = (
   replace?: false,
 ) => void;
 
+function persistableFields<S extends object>(state: S): Partial<S> {
+  const data: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(state)) {
+    if (typeof value !== "function" && key !== "_hasHydrated") {
+      data[key] = value;
+    }
+  }
+  return data as Partial<S>;
+}
+
 export function createPersistStore<T extends object, M, P = T & M & MakeUpdater<T>>(
   state: T,
   methods: (set: SetStoreState<T & MakeUpdater<T>>, get: () => T & MakeUpdater<T>) => M,
@@ -26,14 +36,45 @@ export function createPersistStore<T extends object, M, P = T & M & MakeUpdater<
 ) {
   type Store = T & M & MakeUpdater<T>;
   const oldOnRehydrateStorage = persistOptions.onRehydrateStorage;
+  const oldMigrate = persistOptions.migrate;
+  const baseStorage =
+    persistOptions.storage ?? (indexedDBStorage as PersistStorage<P, Promise<void>>);
+  let writable = false;
+
+  const gatedStorage: PersistStorage<P, unknown> = {
+    getItem: (name) => baseStorage.getItem(name),
+    setItem: (name, value) => (writable ? baseStorage.setItem(name, value) : Promise.resolve()),
+    removeItem: (name) => baseStorage.removeItem(name),
+  };
+
   const options: PersistOptions<Store, P> = {
     ...persistOptions,
-    storage: createJSONStorage<P>(() => indexedDBStorage),
-    onRehydrateStorage: (state) => {
-      const oldOnFinishHydration = oldOnRehydrateStorage?.(state);
+    storage: gatedStorage,
+    partialize: persistOptions.partialize ?? ((current) => persistableFields(current) as P),
+    migrate: oldMigrate
+      ? (persistedState, version) => {
+          const result = oldMigrate(persistedState, version);
+          if (result instanceof Promise) {
+            return result.then((resolved) => {
+              writable = true;
+              return resolved;
+            });
+          }
+          writable = true;
+          return result;
+        }
+      : undefined,
+    onRehydrateStorage: (storeState) => {
+      writable = false;
+      const oldOnFinishHydration = oldOnRehydrateStorage?.(storeState);
       return (rehydratedState, error) => {
         oldOnFinishHydration?.(rehydratedState, error);
-        state.setHasHydrated(true);
+        if (error) {
+          storeState.setHasHydrated(false);
+          console.error("Failed to hydrate", persistOptions.name, error);
+          return;
+        }
+        storeState.setHasHydrated(true);
       };
     },
   };
@@ -62,7 +103,9 @@ export function createPersistStore<T extends object, M, P = T & M & MakeUpdater<
               });
             },
             setHasHydrated(hydrated: boolean) {
+              writable = false;
               set({ _hasHydrated: hydrated } as Partial<Store>);
+              writable = hydrated;
             },
           }) as M & MakeUpdater<T>,
       ),

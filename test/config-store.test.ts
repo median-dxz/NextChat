@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetTestIndexedDB } from "./helpers/indexeddb";
 
 vi.mock("@/app/utils", () => ({
   safeLocalStorage: () => window.localStorage,
@@ -7,12 +8,11 @@ vi.mock("@/app/utils", () => ({
 import { DEFAULT_CONFIG, useAppConfig } from "../app/store/config";
 import { indexedDBStorage } from "../app/utils/indexedDB-storage";
 
+beforeEach(resetTestIndexedDB);
+
 afterEach(() => {
   vi.restoreAllMocks();
-  useAppConfig.setState({
-    ...structuredClone(DEFAULT_CONFIG),
-    _hasHydrated: true,
-  });
+  useAppConfig.setState(structuredClone(DEFAULT_CONFIG));
 });
 
 describe("config store persistence", () => {
@@ -39,15 +39,10 @@ describe("config store persistence", () => {
       delete legacyModelConfig[key];
     }
 
-    vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(
-      JSON.stringify({
-        state: {
-          ...legacyState,
-          _hasHydrated: true,
-        },
-        version: 4.1,
-      }),
-    );
+    vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue({
+      state: legacyState,
+      version: 4.1,
+    });
 
     await useAppConfig.persist.rehydrate();
 

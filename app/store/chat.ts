@@ -14,7 +14,6 @@ import {
   DEEPSEEK_SUMMARIZE_MODEL,
   GEMINI_SUMMARIZE_MODEL,
   isServiceProviderName,
-  REQUEST_TIMEOUT_MS,
   ServiceProvider,
   type ServiceProviderName,
   StoreKey,
@@ -26,8 +25,15 @@ import { deepClone } from "../utils/clone";
 
 import { Conversation } from "../utils/conversation";
 import { ChatSessionEditor } from "./chat-session-editor";
-import { prettyObject } from "../utils/format";
 import { collectModelsWithDefaultModel, normalizePersistedModelConfig } from "../utils/model";
+import {
+  restoreChatSession,
+  serializeChatSession,
+  serializeChatState,
+  type ChatSession,
+  type ChatStat,
+} from "./chat-serialization";
+import { CHAT_STORAGE_VERSION, createChatStorage } from "./chat-storage";
 import { createPersistStore } from "../utils/store";
 import { estimateTokenLength } from "../utils/token";
 import { useAccessStore } from "./access";
@@ -45,24 +51,8 @@ interface MemoryModelOverride {
   providerName: ServiceProviderName;
 }
 
-export interface ChatStat {
-  tokenCount: number;
-  wordCount: number;
-  charCount: number;
-}
-
-export interface ChatSession extends Conversation.State {
-  id: string;
-  topic: string;
-
-  pendingOutlineDelta?: -1 | 1;
-  pinnedInputs: Conversation.Message[];
-  globalMemory: Conversation.GlobalMemory;
-  stat: ChatStat;
-  lastUpdate: number;
-
-  mask: Mask;
-}
+export type { ChatSession, ChatStat };
+export { restoreChatSession, serializeChatSession, serializeChatState };
 
 type ChatSessionMetadata = Omit<ChatSession, keyof Conversation.State | "id">;
 type ChatSessionDraft = ChatSessionMetadata & { conversation: Conversation.Api };
@@ -87,45 +77,6 @@ function createEmptySession(): ChatSession {
     },
     lastUpdate: Date.now(),
     mask: createEmptyMask(),
-  };
-}
-
-export function serializeChatSession(session: ChatSession) {
-  return {
-    ...session,
-    messages: session.messages.map((node) =>
-      Conversation.serializeNode({
-        ...node,
-        // A saved empty in-flight response must remain retryable after an immediate reload.
-        isError:
-          node.isError ||
-          (node.streaming && node.content.length === 0 && node.reasoning.length === 0),
-      }),
-    ),
-    pinnedInputs: session.pinnedInputs.map(Conversation.serializeMessage),
-  };
-}
-
-export function restoreChatSession(session: ReturnType<typeof serializeChatSession>): ChatSession {
-  const stopTiming = Date.now() - REQUEST_TIMEOUT_MS;
-  return {
-    ...session,
-    messages: session.messages.map((message) => {
-      const restored = Conversation.deserializeNode(message);
-      const isStale = new Date(message.date).getTime() < stopTiming;
-      if (
-        message.content.length === 0 &&
-        !message.reasoning &&
-        ((message as Conversation.SerializedNode & { streaming?: boolean }).streaming ||
-          message.isError ||
-          isStale)
-      ) {
-        restored.isError = true;
-        restored.content = prettyObject({ error: true, message: "empty response" });
-      }
-      return restored;
-    }),
-    pinnedInputs: session.pinnedInputs.map(Conversation.deserializeMessage),
   };
 }
 
@@ -226,17 +177,7 @@ const DEFAULT_CHAT_STATE = {
   lastInput: "",
 };
 
-export function serializeChatState(
-  state: typeof DEFAULT_CHAT_STATE & { lastUpdateTime: number; _hasHydrated: boolean },
-) {
-  return {
-    sessions: state.sessions.map(serializeChatSession),
-    currentSessionIndex: state.currentSessionIndex,
-    lastInput: state.lastInput,
-    lastUpdateTime: state.lastUpdateTime,
-    _hasHydrated: state._hasHydrated,
-  };
-}
+const chatStorage = createChatStorage();
 
 export const useChatStore = createPersistStore(
   DEFAULT_CHAT_STATE,
@@ -824,6 +765,7 @@ export const useChatStore = createPersistStore(
       },
 
       async clearAllData() {
+        await chatStorage.removeItem(StoreKey.Chat);
         await indexedDBStorage.clear();
         localStorage.clear();
         location.reload();
@@ -933,22 +875,14 @@ export const useChatStore = createPersistStore(
   },
   {
     name: StoreKey.Chat,
-    version: 4.1,
-    partialize: serializeChatState,
-
-    merge(persistedState, currentState) {
-      const restoredState = persistedState as
-        Partial<ReturnType<typeof serializeChatState>> | undefined;
-      const sessions = restoredState?.sessions
-        ? restoredState.sessions.map(restoreChatSession)
-        : currentState.sessions;
-
-      return {
-        ...currentState,
-        ...restoredState,
-        sessions,
-      };
-    },
+    version: CHAT_STORAGE_VERSION,
+    storage: chatStorage,
+    partialize: ({ sessions, currentSessionIndex, lastInput, lastUpdateTime }) => ({
+      sessions,
+      currentSessionIndex,
+      lastInput,
+      lastUpdateTime,
+    }),
 
     migrate(persistedState, version) {
       const state = persistedState as any;
@@ -1010,12 +944,11 @@ export const useChatStore = createPersistStore(
         });
       }
 
-      return serializeChatState({
+      return {
         ...newState,
         sessions: newState.sessions.map(restoreChatSession),
         lastUpdateTime: state.lastUpdateTime ?? 0,
-        _hasHydrated: state._hasHydrated ?? false,
-      });
+      };
     },
   },
 );

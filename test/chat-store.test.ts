@@ -1,4 +1,7 @@
+import { rawStore, resetTestIndexedDB } from "./helpers/indexeddb";
+import { get, values } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { NODES_STORE, SESSIONS_STORE } from "../app/utils/indexedDB-storage";
 
 const apiMocks = vi.hoisted(() => ({ chat: vi.fn() }));
 
@@ -35,7 +38,6 @@ vi.mock("../app/store/prompt", () => ({
 import { DEFAULT_TOPIC, useChatStore } from "../app/store/chat";
 import { useAppConfig } from "../app/store/config";
 import { StoreKey } from "../app/constant";
-import { indexedDBStorage } from "../app/utils/indexedDB-storage";
 import {
   deserializeAppState,
   getLocalAppState,
@@ -85,14 +87,17 @@ function setSession(messages: Conversation.Message[]) {
   return session;
 }
 
-function mockPersistedChatState(version: number, sessions: unknown[]) {
-  vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(
+const sessions = rawStore(SESSIONS_STORE);
+const nodes = rawStore(NODES_STORE);
+
+function seedLegacyChatState(version: number, legacySessions: unknown[]) {
+  localStorage.setItem(
+    StoreKey.Chat,
     JSON.stringify({
       state: {
-        sessions,
+        sessions: legacySessions,
         currentSessionIndex: 0,
         lastInput: "",
-        _hasHydrated: true,
       },
       version,
     }),
@@ -110,13 +115,14 @@ function setGlobalMemorySession() {
   return session;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await resetTestIndexedDB();
   apiMocks.chat.mockReset();
-  useChatStore.setState({
+  await useChatStore.persist.rehydrate();
+  await useChatStore.setState({
     sessions: [structuredClone(initialSession)],
     currentSessionIndex: 0,
     lastInput: "",
-    _hasHydrated: true,
   });
   useAppConfig.setState({ enableAutoGenerateTitle: false });
 });
@@ -295,13 +301,13 @@ describe("chat store persistence and owned lifecycles", () => {
       clearContextIndex: 1,
       mask: legacyMask,
     };
-    mockPersistedChatState(3.3, [persistedSession]);
-    const write = vi.spyOn(indexedDBStorage, "setItem").mockResolvedValue();
+    await resetTestIndexedDB();
+    seedLegacyChatState(3.3, [persistedSession]);
 
     await useChatStore.persist.rehydrate();
 
     const migrated = useChatStore.getState().currentSession();
-    expect(JSON.parse(write.mock.calls.at(-1)![1]).version).toBe(4.1);
+    expect(localStorage.getItem(StoreKey.Chat)).toBeNull();
     expect(migrated.pinnedInputs.map((item) => [item.id, item.role, item.content])).toEqual(
       legacyMask.context.map((item: Conversation.SerializedMessage) => [
         item.id,
@@ -318,6 +324,24 @@ describe("chat store persistence and owned lifecycles", () => {
     expect(migrated).not.toHaveProperty("clearContextIndex");
     expect(migrated.mask.context).toEqual(legacyMask.context);
     expect(() => Conversation(migrated).validate()).not.toThrow();
+  });
+
+  test("saves reasoning and the partial answer together before the stream finishes", async () => {
+    const run = await useChatStore.getState().onUserInput("question");
+    const request = apiMocks.chat.mock.calls[0][0];
+    request.onUpdate({ content: "partial", reasoning: "thought" });
+    await vi.waitFor(async () => {
+      const savedNode = await get([useChatStore.getState().currentSession().id, run.assistantNodeId], nodes);
+      expect(savedNode).toMatchObject({ content: "partial", reasoning: "thought" });
+    });
+    run.cancel();
+    await run.completion;
+    await useChatStore.persist.rehydrate();
+    expect(useChatStore.getState().currentSession().messages.at(-1)).toMatchObject({
+      content: "partial",
+      reasoning: "thought",
+      streaming: false,
+    });
   });
 
   test("round-trips a branched conversation without changing its live state", async () => {
@@ -345,16 +369,18 @@ describe("chat store persistence and owned lifecycles", () => {
     session.activeCursorId = branch.id;
     session.pinnedInputs = [Conversation.createMessage({ role: "system", content: "pinned" })];
     const before = structuredClone(session);
-    const write = vi.spyOn(indexedDBStorage, "setItem").mockResolvedValue();
     useChatStore.setState({ sessions: [session] });
-    const saved = write.mock.calls.at(-1)![1];
-    const savedSession = JSON.parse(saved).state.sessions[0];
-    for (const item of [...savedSession.messages, ...savedSession.pinnedInputs]) {
+    await vi.waitFor(async () => {
+      expect((await get(session.id, sessions))?.activeCursorId).toBe(branch.id);
+    });
+    const savedSession = await get(session.id, sessions);
+    const savedNodes = await values(nodes);
+    for (const item of [...savedNodes, ...savedSession.pinnedInputs]) {
       expect(item).not.toHaveProperty("streaming");
     }
     expect(useChatStore.getState().currentSession()).toEqual(before);
-    vi.spyOn(indexedDBStorage, "getItem").mockResolvedValue(saved);
-    setSession([]);
+    useChatStore.getState().setHasHydrated(false);
+    useChatStore.setState({ sessions: [] });
     await useChatStore.persist.rehydrate();
     const restored = useChatStore.getState().currentSession();
     expect(() => Conversation(restored).validate()).not.toThrow();
