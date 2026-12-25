@@ -10,6 +10,7 @@ import { fetch } from "@/app/utils/stream";
 
 import type { ChatOptions, LLMModel, SpeechOptions } from "../api";
 import { LLMApi } from "../llm-api";
+import { chatParameters } from "../chat-parameters";
 // Azure and OpenAI use the same models, so they share the request payload.
 import { RequestPayload } from "./openai";
 
@@ -82,13 +83,10 @@ export class DeepSeekApi extends LLMApi {
     const modelConfig = options.config;
 
     const requestPayload: RequestPayload = {
+      ...chatParameters(this.providerName, modelConfig),
       messages: filteredMessages,
       stream: options.config.stream,
       model: modelConfig.model,
-      temperature: modelConfig.temperature,
-      presence_penalty: modelConfig.presence_penalty,
-      frequency_penalty: modelConfig.frequency_penalty,
-      top_p: modelConfig.top_p,
       // max_tokens: Math.max(modelConfig.max_tokens, 1024),
       // Please do not ask me why not send max_tokens, no reason, this param is just shit, I dont want to explain anymore.
     };

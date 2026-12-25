@@ -1,4 +1,4 @@
-import type { LLMModel } from "../client/api";
+import type { LLMConfig, LLMModel } from "../client/api";
 import { DalleQuality, DalleStyle, ModelSize } from "../typing";
 import { getClientConfig } from "../config/client";
 import {
@@ -119,9 +119,8 @@ export const DEFAULT_CONFIG = {
   },
 };
 
-export type ChatConfig = typeof DEFAULT_CONFIG;
-
-export type ModelConfig = ChatConfig["modelConfig"];
+export type ModelConfig = typeof DEFAULT_CONFIG.modelConfig & Pick<LLMConfig, "chatParameters">;
+export type ChatConfig = typeof DEFAULT_CONFIG & { modelConfig: ModelConfig };
 export type TTSConfig = ChatConfig["ttsConfig"];
 export type RealtimeConfig = ChatConfig["realtimeConfig"];
 
@@ -173,7 +172,7 @@ export const ModalConfigValidator = {
 };
 
 export const useAppConfig = createPersistStore(
-  { ...DEFAULT_CONFIG },
+  { ...DEFAULT_CONFIG } as ChatConfig,
   (set, get) => ({
     reset() {
       set(() => ({ ...DEFAULT_CONFIG }));
