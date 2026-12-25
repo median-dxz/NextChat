@@ -100,7 +100,7 @@ describe("chat orchestrator", () => {
     useChatControllerStore.getState().cancel(a.assistantNodeId);
     await expect(a.completion).resolves.toMatchObject({ status: "cancelled" });
     expect(second.provider.controllers[0].signal.aborted).toBe(false);
-    second.provider.update(0, "still answering");
+    second.provider.update(0, { content: "still answering", reasoning: "" });
     useChatControllerStore.getState().cancelAll();
     await expect(b.completion).resolves.toMatchObject({ status: "cancelled" });
     expect(second.provider.controllers[0].signal.aborted).toBe(true);
@@ -113,8 +113,6 @@ describe("chat orchestrator", () => {
   });
 
   test("separates start from completion and records reasoning duration", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-07-16T12:00:00Z"));
     const session = chatSession(undefined, {
       id: "reasoning",
       modelConfig: { model: "target-model" as ModelType },
@@ -137,8 +135,7 @@ describe("chat orchestrator", () => {
     void handle.completion.then(() => {
       completed = true;
     });
-    provider.reasoning(0, "partial reasoning");
-    vi.advanceTimersByTime(65_000);
+    provider.update(0, { content: "", reasoning: "partial reasoning", reasoningDurationMs: 65_000 });
     expect(completed).toBe(false);
     provider.finish(0, "");
 
@@ -344,7 +341,7 @@ describe("chat orchestrator", () => {
       sessionId: session.id,
       content: "question",
     });
-    provider.update(0, "old partial");
+    provider.update(0, { content: "old partial", reasoning: "" });
     const retry = await orchestrator.start({
       kind: "retry",
       sessionId: session.id,
@@ -355,8 +352,7 @@ describe("chat orchestrator", () => {
     await expect(first.completion).resolves.toMatchObject({ status: "cancelled" });
     expect(useChatControllerStore.getState().runs.has(retry.assistantNodeId)).toBe(true);
 
-    provider.update(1, "new partial");
-    provider.reasoning(1, "new reasoning");
+    provider.update(1, { content: "new partial", reasoning: "new reasoning" });
     provider.requests[1].onBeforeTool?.({ id: "tool", content: "new tool" });
     provider.requests[1].onAfterTool?.({ id: "tool", content: "new tool result" });
     expect(
@@ -367,8 +363,7 @@ describe("chat orchestrator", () => {
       tools: [{ id: "tool", content: "new tool result" }],
     });
     const snapshot = structuredClone(repository.getSession(session.id));
-    provider.update(0, "late old partial");
-    provider.reasoning(0, "late old reasoning");
+    provider.update(0, { content: "late old partial", reasoning: "late old reasoning" });
     provider.requests[0].onBeforeTool?.({ id: "late-tool" });
     provider.requests[0].onAfterTool?.({ id: "tool", content: "late old tool" });
     provider.finish(0, "late old answer");
@@ -379,8 +374,8 @@ describe("chat orchestrator", () => {
 
     provider.finish(1, "new answer");
     await expect(retry.completion).resolves.toMatchObject({ status: "completed" });
-    provider.update(0, "late after completion");
-    provider.update(1, "late new partial");
+    provider.update(0, { content: "late after completion", reasoning: "" });
+    provider.update(1, { content: "late new partial", reasoning: "" });
     expect(
       repository.getSession(session.id)!.messages.find((node) => node.id === retry.assistantNodeId),
     ).toMatchObject({ content: "new answer", streaming: false, isError: false });

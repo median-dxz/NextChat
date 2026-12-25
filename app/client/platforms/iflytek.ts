@@ -12,6 +12,7 @@ import type { ChatOptions, LLMModel, SpeechOptions } from "../api";
 import { LLMApi } from "../llm-api";
 import Locale from "../../locales";
 import { EventStreamContentType, fetchEventSource } from "@fortaine/fetch-event-source";
+import { createStreamBuffer } from "@/app/utils/stream-buffer";
 import { prettyObject } from "@/app/utils/format";
 import { getClientConfig } from "@/app/config/client";
 import { getMessageText } from "@/app/utils";
@@ -99,41 +100,18 @@ export class SparkApi extends LLMApi {
       const requestTimeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
       if (shouldStream) {
-        let responseText = "";
-        let remainText = "";
+        const buffer = createStreamBuffer(options.onUpdate);
         let finished = false;
         let responseRes: Response;
 
-        // Animate response text to make it look smooth
-        function animateResponseText() {
-          if (finished || controller.signal.aborted) {
-            responseText += remainText;
-            console.log("[Response Animation] finished");
-            return;
-          }
-
-          if (remainText.length > 0) {
-            const fetchCount = Math.max(1, Math.round(remainText.length / 60));
-            const fetchText = remainText.slice(0, fetchCount);
-            responseText += fetchText;
-            remainText = remainText.slice(fetchCount);
-            options.onUpdate?.(responseText, fetchText);
-          }
-
-          requestAnimationFrame(animateResponseText);
-        }
-
-        // Start animation
-        animateResponseText();
-
-        const finish = () => {
-          if (!finished) {
-            finished = true;
-            options.onFinish(responseText + remainText, responseRes);
-          }
+        const finish = (responseText?: string) => {
+          if (finished) return;
+          finished = true;
+          const { content } = buffer.finish();
+          options.onFinish(responseText ?? content, responseRes);
         };
 
-        controller.signal.onabort = finish;
+        controller.signal.onabort = () => finish();
 
         fetchEventSource(chatPath, {
           fetch: fetch as any,
@@ -144,8 +122,7 @@ export class SparkApi extends LLMApi {
             console.log("[Spark] request response content type: ", contentType);
             responseRes = res;
             if (contentType?.startsWith("text/plain")) {
-              responseText = await res.clone().text();
-              return finish();
+              return finish(await res.clone().text());
             }
 
             // Handle different error scenarios
@@ -175,26 +152,31 @@ export class SparkApi extends LLMApi {
               return finish();
             }
             const text = msg.data;
+            let delta: string | undefined;
             try {
               const json = JSON.parse(text);
               const choices = json.choices as Array<{
                 delta: { content: string };
               }>;
-              const delta = choices[0]?.delta?.content;
-
-              if (delta) {
-                remainText += delta;
-              }
+              delta = choices[0]?.delta?.content;
             } catch (e) {
               console.error("[Request] parse error", text);
+              finished = true;
+              buffer.finish();
               options.onError?.(new Error(`Failed to parse response: ${text}`));
+              return;
             }
+            if (delta) buffer.push(delta);
           },
           onclose() {
             finish();
           },
           onerror(e) {
-            options.onError?.(e);
+            if (!finished) {
+              finished = true;
+              buffer.finish();
+              options.onError?.(e);
+            }
             throw e;
           },
           openWhenHidden: true,

@@ -70,9 +70,11 @@ export function ReasoningDisclosure({
                 : formatReasoningDuration(reasoningDurationMs),
             )}
       </summary>
-      <div className={styles["chat-message-reasoning-content"]}>
-        <Markdown content={reasoning} defaultShow />
-      </div>
+      {open && (
+        <div className={styles["chat-message-reasoning-content"]}>
+          <Markdown content={reasoning} streaming={streaming} defaultShow />
+        </div>
+      )}
     </details>
   );
 }

@@ -68,13 +68,18 @@ export interface ChatTools {
   handlers: Record<string, Function>;
 }
 
+export interface StreamSnapshot {
+  content: string;
+  reasoning: string;
+  reasoningDurationMs?: number;
+}
+
 export interface ChatOptions {
   messages: Conversation.MessageInput[];
   config: LLMConfig;
   tools?: ChatTools;
 
-  onUpdate?: (message: string, chunk: string) => void;
-  onReasoningUpdate?: (reasoning: string, chunk: string) => void;
+  onUpdate?: (snapshot: StreamSnapshot) => void;
   onFinish: (message: string, responseRes: Response) => void;
   onError?: (err: Error) => void;
   onController?: (controller: AbortController) => void;

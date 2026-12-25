@@ -1,4 +1,4 @@
-import type { ChatOptions, ClientApi } from "../../app/client/api";
+import type { ChatOptions, ClientApi, StreamSnapshot } from "../../app/client/api";
 
 export function createDeferredClientApi() {
   const requests: ChatOptions[] = [];
@@ -24,11 +24,8 @@ export function createDeferredClientApi() {
     fail(index: number, error: Error) {
       requests[index].onError?.(error);
     },
-    update(index: number, message: string, chunk = message) {
-      requests[index].onUpdate?.(message, chunk);
-    },
-    reasoning(index: number, message: string, chunk = message) {
-      requests[index].onReasoningUpdate?.(message, chunk);
+    update(index: number, snapshot: StreamSnapshot) {
+      requests[index].onUpdate?.(snapshot);
     },
   };
 }

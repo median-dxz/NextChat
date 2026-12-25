@@ -4,10 +4,10 @@ import {
   ThinkingContentParser,
 } from "../app/utils/thinking";
 
-function collect(chunks: Array<{ content: string; isThinking: boolean }>) {
+function collect(chunks: Array<{ content: string; reasoning: string }>) {
   const parser = new ThinkingContentParser();
   const segments = chunks.flatMap((chunk) => parser.push(chunk));
-  segments.push(...parser.finish());
+  segments.push(...parser.flushPending());
   return {
     reasoning: segments
       .filter((segment) => segment.kind === "reasoning")
@@ -24,8 +24,8 @@ describe("ThinkingContentParser", () => {
   test("keeps provider-native reasoning separate from final content", () => {
     expect(
       collect([
-        { content: "reasoning", isThinking: true },
-        { content: "answer", isThinking: false },
+        { reasoning: "reasoning", content: "" },
+        { reasoning: "", content: "answer" },
       ]),
     ).toEqual({ reasoning: "reasoning", content: "answer" });
   });
@@ -34,8 +34,8 @@ describe("ThinkingContentParser", () => {
     expect(
       collect([
         {
+          reasoning: "",
           content: "<think>reasoning</think>answer",
-          isThinking: false,
         },
       ]),
     ).toEqual({ reasoning: "reasoning", content: "answer" });
@@ -44,9 +44,10 @@ describe("ThinkingContentParser", () => {
   test("retains think tags split across chunks", () => {
     expect(
       collect([
-        { content: "<thi", isThinking: false },
-        { content: "nk>step</thi", isThinking: false },
-        { content: "nk>answer", isThinking: false },
+        { reasoning: "", content: "<thi" },
+        { reasoning: "", content: "" },
+        { reasoning: "", content: "nk>step</thi" },
+        { reasoning: "", content: "nk>answer" },
       ]),
     ).toEqual({ reasoning: "step", content: "answer" });
   });

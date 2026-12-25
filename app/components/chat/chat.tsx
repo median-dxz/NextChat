@@ -1054,7 +1054,7 @@ function ChatView() {
                                 />
                               )}
                               <Markdown
-                                key={message.streaming ? "loading" : "done"}
+                                streaming={message.streaming}
                                 content={messageText}
                                 loading={
                                   (message.preview || message.streaming) &&

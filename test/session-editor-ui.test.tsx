@@ -288,7 +288,7 @@ describe("session editor lifecycle", () => {
     useChatStore.setState({ sessions: [saved] });
     const run = await useChatStore.getState().onUserInput("current question");
     const request = provider.mock.calls[0][0];
-    request.onUpdate?.("partial answer", "partial answer");
+    request.onUpdate?.({ content: "partial answer", reasoning: "" });
     const view = await render(<EditorHost />);
     expect(view.queryByDisplayValue("partial answer")).not.toBeInTheDocument();
     expect(view.getByRole("img", { name: Locale.Chat.Typing })).toBeInTheDocument();
@@ -298,7 +298,7 @@ describe("session editor lifecycle", () => {
     expect(view.getByDisplayValue("current question")).toBeInTheDocument();
 
     await act(async () => {
-      request.onReasoningUpdate?.("finished reasoning", "finished reasoning");
+      request.onUpdate?.({ content: "partial answer", reasoning: "finished reasoning" });
       request.onFinish("finished answer", new Response(null, { status: 200 }));
       await run.completion;
     });

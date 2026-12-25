@@ -18,12 +18,7 @@ import {
   isDalle3 as _isDalle3,
   isVisionModel,
 } from "@/app/utils";
-import {
-  base64Image2Blob,
-  preProcessImageContent,
-  streamWithThink,
-  uploadImage,
-} from "@/app/utils/chat";
+import { base64Image2Blob, preProcessImageContent, stream, uploadImage } from "@/app/utils/chat";
 import { cloudflareAIGatewayUrl } from "@/app/utils/cloudflare";
 import type { Conversation } from "@/app/utils/conversation";
 import { collectModelsWithDefaultModel } from "@/app/utils/model";
@@ -278,7 +273,7 @@ export class ChatGPTApi extends LLMApi {
         let index = -1;
         const tools = options.tools?.definitions ?? [];
         const funcs = options.tools?.handlers ?? {};
-        streamWithThink(
+        stream(
           chatPath,
           requestPayload,
           this.getHeaders(),
@@ -297,9 +292,8 @@ export class ChatGPTApi extends LLMApi {
               };
             }>;
 
-            if (!choices?.length) return { isThinking: false, content: "" };
-
-            const tool_calls = choices[0]?.delta?.tool_calls;
+            const delta = choices?.[0]?.delta;
+            const tool_calls = delta?.tool_calls;
             if (tool_calls?.length > 0) {
               const id = tool_calls[0]?.id;
               const args = tool_calls[0]?.function?.arguments;
@@ -319,33 +313,10 @@ export class ChatGPTApi extends LLMApi {
               }
             }
 
-            const reasoning = choices[0]?.delta?.reasoning_content;
-            const content = choices[0]?.delta?.content;
+            const reasoning = delta?.reasoning_content ?? "";
+            const content = delta?.content ?? "";
 
-            // Skip if both content and reasoning_content are empty or null
-            if ((!reasoning || reasoning.length === 0) && (!content || content.length === 0)) {
-              return {
-                isThinking: false,
-                content: "",
-              };
-            }
-
-            if (reasoning && reasoning.length > 0) {
-              return {
-                isThinking: true,
-                content: reasoning,
-              };
-            } else if (content && content.length > 0) {
-              return {
-                isThinking: false,
-                content: content,
-              };
-            }
-
-            return {
-              isThinking: false,
-              content: "",
-            };
+            return { reasoning, content };
           },
           // processToolMessage, include tool_calls message and tool call results
           (requestPayload: RequestPayload, toolCallMessage: any, toolCallResult: any[]) => {

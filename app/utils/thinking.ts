@@ -22,20 +22,20 @@ export class ThinkingContentParser {
   private mode: "unknown" | "reasoning" | "content" = "unknown";
   private pendingContent = "";
 
-  push({
-    isThinking: isReasoning,
-    content,
-  }: {
-    isThinking: boolean;
-    content: string | undefined;
-  }): StreamingContentSegment[] {
-    if (!content) return [];
-
-    if (isReasoning) {
+  push({ reasoning, content }: { reasoning: string; content: string }): StreamingContentSegment[] {
+    if (reasoning) {
+      const segments = this.flushPending();
       this.mode = "content";
-      return [{ kind: "reasoning", content }];
+      segments.push({ kind: "reasoning", content: reasoning });
+
+      if (content) {
+        segments.push({ kind: "content", content });
+      }
+
+      return segments;
     }
 
+    if (!content) return [];
     if (this.mode === "content") return [{ kind: "content", content }];
 
     this.pendingContent += content;
@@ -56,7 +56,7 @@ export class ThinkingContentParser {
     return this.parseReasoning();
   }
 
-  finish(): StreamingContentSegment[] {
+  flushPending(): StreamingContentSegment[] {
     if (this.pendingContent.length === 0) {
       return [];
     }
