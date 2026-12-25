@@ -7,4 +7,4 @@ export { NodeViewerModal } from "./node-viewer-modal";
 export { BranchSelectorModal } from "./branch-selector-modal";
 export { GlobalMemoryModal } from "./global-memory-modal";
 export { ShortcutKeyModal } from "./shortcut-key-modal";
-export { SessionConfigModel } from "./session-config-modal";
+export { SessionConfigModal } from "./session-config-modal";

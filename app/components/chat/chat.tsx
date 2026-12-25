@@ -88,7 +88,7 @@ import { getChatScrollUpdate, useScrollToBottom } from "./chat-scroll";
 import { EditMessageModal } from "./edit-message-modal";
 import { GlobalMemoryModal } from "./global-memory-modal";
 import { NodeViewerModal } from "./node-viewer-modal";
-import { SessionConfigModel } from "./session-config-modal";
+import { SessionConfigModal } from "./session-config-modal";
 import { ShortcutKeyModal } from "./shortcut-key-modal";
 
 const localStorage = safeLocalStorage();
@@ -1248,7 +1248,7 @@ function ChatView() {
       </div>
 
       <Modal {...sessionConfig.modalProps}>
-        <SessionConfigModel sessionId={session.id} />
+        <SessionConfigModal sessionId={session.id} />
       </Modal>
       <Modal {...exporter.modalProps}>
         <ExportMessageModal
