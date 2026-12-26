@@ -4,7 +4,7 @@ import { getClientConfig } from "@/app/config/client";
 import { AI302, AI302_BASE_URL, ApiPath, DEFAULT_MODELS, ServiceProvider } from "@/app/constant";
 import { useAccessStore } from "@/app/store";
 import { getMessageText, getTimeoutMSByModel, isVisionModel } from "@/app/utils";
-import { preProcessImageContent, streamWithThink } from "@/app/utils/chat";
+import { preProcessImageContent, stream } from "@/app/utils/chat";
 import type { Conversation } from "@/app/utils/conversation";
 import { fetch } from "@/app/utils/stream";
 
@@ -116,7 +116,7 @@ export class Ai302Api extends LLMApi {
       if (shouldStream) {
         const tools = options.tools?.definitions ?? [];
         const funcs = options.tools?.handlers ?? {};
-        return streamWithThink(
+        return stream(
           chatPath,
           requestPayload,
           this.getHeaders(),
@@ -134,7 +134,8 @@ export class Ai302Api extends LLMApi {
                 reasoning_content: string | null;
               };
             }>;
-            const tool_calls = choices[0]?.delta?.tool_calls;
+            const delta = choices?.[0]?.delta;
+            const tool_calls = delta?.tool_calls;
             if (tool_calls?.length > 0) {
               const index = tool_calls[0]?.index;
               const id = tool_calls[0]?.id;
@@ -153,33 +154,10 @@ export class Ai302Api extends LLMApi {
                 runTools[index]["function"]["arguments"] += args;
               }
             }
-            const reasoning = choices[0]?.delta?.reasoning_content;
-            const content = choices[0]?.delta?.content;
+            const reasoning = delta?.reasoning_content ?? "";
+            const content = delta?.content ?? "";
 
-            // Skip if both content and reasoning_content are empty or null
-            if ((!reasoning || reasoning.length === 0) && (!content || content.length === 0)) {
-              return {
-                isThinking: false,
-                content: "",
-              };
-            }
-
-            if (reasoning && reasoning.length > 0) {
-              return {
-                isThinking: true,
-                content: reasoning,
-              };
-            } else if (content && content.length > 0) {
-              return {
-                isThinking: false,
-                content: content,
-              };
-            }
-
-            return {
-              isThinking: false,
-              content: "",
-            };
+            return { reasoning, content };
           },
           // processToolMessage, include tool_calls message and tool call results
           (requestPayload: RequestPayload, toolCallMessage: any, toolCallResult: any[]) => {

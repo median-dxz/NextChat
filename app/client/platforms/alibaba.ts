@@ -4,7 +4,7 @@ import { getClientConfig } from "@/app/config/client";
 import { ALIBABA_BASE_URL, Alibaba, ApiPath, ServiceProvider } from "@/app/constant";
 import { useAccessStore } from "@/app/store";
 import { getMessageText, getTimeoutMSByModel, isVisionModel } from "@/app/utils";
-import { preProcessImageContentForAlibabaDashScope, streamWithThink } from "@/app/utils/chat";
+import { preProcessImageContentForAlibabaDashScope, stream } from "@/app/utils/chat";
 import type { Conversation } from "@/app/utils/conversation";
 import { fetch } from "@/app/utils/stream";
 
@@ -140,7 +140,7 @@ export class QwenApi extends LLMApi {
       if (shouldStream) {
         const tools = options.tools?.definitions ?? [];
         const funcs = options.tools?.handlers ?? {};
-        return streamWithThink(
+        return stream(
           chatPath,
           requestPayload,
           headers,
@@ -159,9 +159,8 @@ export class QwenApi extends LLMApi {
               };
             }>;
 
-            if (!choices?.length) return { isThinking: false, content: "" };
-
-            const tool_calls = choices[0]?.message?.tool_calls;
+            const message = choices?.[0]?.message;
+            const tool_calls = message?.tool_calls;
             if (tool_calls?.length > 0) {
               const index = tool_calls[0]?.index;
               const id = tool_calls[0]?.id;
@@ -181,34 +180,14 @@ export class QwenApi extends LLMApi {
               }
             }
 
-            const reasoning = choices[0]?.message?.reasoning_content;
-            const content = choices[0]?.message?.content;
-
-            // Skip if both content and reasoning_content are empty or null
-            if ((!reasoning || reasoning.length === 0) && (!content || content.length === 0)) {
-              return {
-                isThinking: false,
-                content: "",
-              };
-            }
-
-            if (reasoning && reasoning.length > 0) {
-              return {
-                isThinking: true,
-                content: reasoning,
-              };
-            } else if (content && content.length > 0) {
-              return {
-                isThinking: false,
-                content: Array.isArray(content)
-                  ? content.map((item) => item.text).join(",")
-                  : content,
-              };
-            }
+            const reasoning = message?.reasoning_content ?? "";
+            const content = message?.content ?? "";
 
             return {
-              isThinking: false,
-              content: "",
+              reasoning,
+              content: Array.isArray(content)
+                ? content.map((item) => item.text).join(",")
+                : content,
             };
           },
           // processToolMessage, include tool_calls message and tool call results

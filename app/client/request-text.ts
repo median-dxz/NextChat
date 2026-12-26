@@ -19,7 +19,6 @@ export function requestText(
         frequency_penalty: config.frequency_penalty,
         stream: false,
       },
-      onReasoningUpdate() {},
       onFinish(message, response) {
         if (response?.status === 200) {
           resolve(message.trim());

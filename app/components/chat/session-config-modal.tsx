@@ -9,7 +9,7 @@ import { Conversation } from "../../utils/conversation";
 import { IconButton } from "../button";
 import { ContextPrompts, MaskConfig } from "../mask";
 
-export function SessionConfigModel({ sessionId }: { sessionId: string }) {
+export function SessionConfigModal({ sessionId }: { sessionId: string }) {
   const chatStore = useChatStore();
   const session = chatStore.sessions.find((item) => item.id === sessionId)!;
   const maskStore = useMaskStore();

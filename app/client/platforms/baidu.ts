@@ -7,6 +7,7 @@ import type { ChatOptions, LLMModel, MultimodalContent, SpeechOptions } from "..
 import { LLMApi } from "../llm-api";
 import Locale from "../../locales";
 import { EventStreamContentType, fetchEventSource } from "@fortaine/fetch-event-source";
+import { createStreamBuffer } from "@/app/utils/stream-buffer";
 import { prettyObject } from "@/app/utils/format";
 import { getClientConfig } from "@/app/config/client";
 import { getMessageText, getTimeoutMSByModel } from "@/app/utils";
@@ -139,44 +140,18 @@ export class ErnieApi extends LLMApi {
       );
 
       if (shouldStream) {
-        let responseText = "";
-        let remainText = "";
+        const buffer = createStreamBuffer(options.onUpdate);
         let finished = false;
         let responseRes: Response;
 
-        // animate response to make it looks smooth
-        function animateResponseText() {
-          if (finished || controller.signal.aborted) {
-            responseText += remainText;
-            console.log("[Response Animation] finished");
-            if (responseText?.length === 0) {
-              options.onError?.(new Error("empty response from server"));
-            }
-            return;
-          }
-
-          if (remainText.length > 0) {
-            const fetchCount = Math.max(1, Math.round(remainText.length / 60));
-            const fetchText = remainText.slice(0, fetchCount);
-            responseText += fetchText;
-            remainText = remainText.slice(fetchCount);
-            options.onUpdate?.(responseText, fetchText);
-          }
-
-          requestAnimationFrame(animateResponseText);
-        }
-
-        // start animaion
-        animateResponseText();
-
-        const finish = () => {
-          if (!finished) {
-            finished = true;
-            options.onFinish(responseText + remainText, responseRes);
-          }
+        const finish = (responseText?: string) => {
+          if (finished) return;
+          finished = true;
+          const { content } = buffer.finish();
+          options.onFinish(responseText ?? content, responseRes);
         };
 
-        controller.signal.onabort = finish;
+        controller.signal.onabort = () => finish();
 
         fetchEventSource(chatPath, {
           fetch: fetch as any,
@@ -187,8 +162,7 @@ export class ErnieApi extends LLMApi {
             console.log("[Baidu] request response content type: ", contentType);
             responseRes = res;
             if (contentType?.startsWith("text/plain")) {
-              responseText = await res.clone().text();
-              return finish();
+              return finish(await res.clone().text());
             }
 
             if (
@@ -196,7 +170,7 @@ export class ErnieApi extends LLMApi {
               !res.headers.get("content-type")?.startsWith(EventStreamContentType) ||
               res.status !== 200
             ) {
-              const responseTexts = [responseText];
+              const responseTexts: string[] = [];
               let extraInfo = await res.clone().text();
               try {
                 const resJson = await res.clone().json();
@@ -211,9 +185,7 @@ export class ErnieApi extends LLMApi {
                 responseTexts.push(extraInfo);
               }
 
-              responseText = responseTexts.join("\n\n");
-
-              return finish();
+              return finish(responseTexts.join("\n\n"));
             }
           },
           onmessage(msg) {
@@ -221,21 +193,25 @@ export class ErnieApi extends LLMApi {
               return finish();
             }
             const text = msg.data;
+            let delta: string | undefined;
             try {
               const json = JSON.parse(text);
-              const delta = json?.result;
-              if (delta) {
-                remainText += delta;
-              }
+              delta = json?.result;
             } catch (e) {
               console.error("[Request] parse error", text, msg);
+              return;
             }
+            if (delta) buffer.push(delta);
           },
           onclose() {
             finish();
           },
           onerror(e) {
-            options.onError?.(e);
+            if (!finished) {
+              finished = true;
+              buffer.finish();
+              options.onError?.(e);
+            }
             throw e;
           },
           openWhenHidden: true,

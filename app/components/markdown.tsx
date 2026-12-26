@@ -1,6 +1,7 @@
 "use client";
 
 import ReactMarkdown from "react-markdown";
+import { useEasedLength } from "./use-eased-length";
 import "katex/dist/katex.min.css";
 import RemarkMath from "remark-math";
 import RemarkBreaks from "remark-breaks";
@@ -262,9 +263,30 @@ function MarkdownContentView(props: { content: string }) {
 
 export const MarkdownContent = React.memo(MarkdownContentView);
 
+function StreamingMarkdown({
+  content,
+  streaming,
+  loading,
+}: {
+  content: string;
+  streaming: boolean;
+  loading?: boolean;
+}) {
+  const end = useEasedLength(content.length, streaming);
+  if (loading) {
+    return <LoadingIcon />;
+  }
+
+  // A UTF-16 slice must not leave a high surrogate at the end.
+  const last = content.charCodeAt(end - 1);
+  const length = last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+  return <MarkdownContent content={content.slice(0, length)} />;
+}
+
 export function Markdown(
   props: {
     content: string;
+    streaming?: boolean;
     loading?: boolean;
     fontSize?: number;
     fontFamily?: string;
@@ -286,7 +308,17 @@ export function Markdown(
       onDoubleClickCapture={props.onDoubleClickCapture}
       dir="auto"
     >
-      {props.loading ? <LoadingIcon /> : <MarkdownContent content={props.content} />}
+      {props.streaming !== undefined ? (
+        <StreamingMarkdown
+          content={props.content}
+          streaming={props.streaming}
+          loading={props.loading}
+        />
+      ) : props.loading ? (
+        <LoadingIcon />
+      ) : (
+        <MarkdownContent content={props.content} />
+      )}
     </div>
   );
 }

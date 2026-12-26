@@ -669,6 +669,10 @@ const en = {
   Store: {
     DefaultTopic: "New Conversation",
     BotHello: "Hello! How can I assist you today?",
+    StorageUnavailable:
+      "Local persistence is unavailable; data will be lost when the page refreshes.",
+    StorageBlocked:
+      "Database upgrade is blocked by another tab. Close other tabs and refresh; current changes will not be saved.",
     Prompt: {
       Topic:
         "Please generate a four to five word title summarizing our conversation without any lead-in, punctuation, quotation marks, periods, symbols, bold text, or additional text. Remove enclosing quotation marks.",

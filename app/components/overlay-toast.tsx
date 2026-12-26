@@ -1,8 +1,12 @@
 "use client";
 
 import { Toast } from "@base-ui/react/toast";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import Locale from "../locales";
+import { onStorageIssue } from "../utils/indexedDB-storage";
 import styles from "./overlay-toast.module.scss";
+
+const STORAGE_ISSUE_TOAST_ID = "storage-issue";
 
 export const toastManager = Toast.createToastManager();
 
@@ -28,6 +32,15 @@ export function ToastViewport() {
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    return onStorageIssue((issue) => {
+      toastManager.add({
+        id: STORAGE_ISSUE_TOAST_ID,
+        title: issue === "blocked" ? Locale.Store.StorageBlocked : Locale.Store.StorageUnavailable,
+      });
+    });
+  }, []);
+
   return (
     <Toast.Provider toastManager={toastManager} timeout={3000} limit={5}>
       {children}
