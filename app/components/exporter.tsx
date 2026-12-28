@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 import NextImage from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Conversation } from "@/app/utils/conversation";
+import { Conversation } from "@/app/utils/conversation";
 
 import { getClientConfig } from "../config/client";
 import ChatGptIcon from "../icons/chatgpt.png";
@@ -38,10 +38,11 @@ const Markdown = dynamic(async () => (await import("./markdown")).Markdown, {
 });
 
 export function getExportMessageContent(
-  message: Conversation.SerializedMessage,
+  message: Conversation.ReadonlyMessage,
   includeReasoning: boolean,
 ) {
   const content = getMessageText(message.content);
+
   if (!includeReasoning || message.role !== "assistant" || !message.reasoning) {
     return content;
   }
@@ -157,6 +158,7 @@ export function MessageExporter(props: ExporterProps) {
   ];
   const { currentStep, setCurrentStepIndex, currentStepIndex } = useSteps(steps);
   const formats = ["text", "image", "json"] as const;
+
   type ExportFormat = (typeof formats)[number];
 
   const [exportConfig, setExportConfig] = useState({
@@ -167,27 +169,36 @@ export function MessageExporter(props: ExporterProps) {
 
   function updateExportConfig(updater: (config: typeof exportConfig) => void) {
     const config = { ...exportConfig };
+
     updater(config);
     setExportConfig(config);
   }
 
-  const chatStore = useChatStore();
-  const session = chatStore.sessions.find((item) => item.id === props.sessionId)!;
+  const session = useChatStore((state) => state.sessions[props.sessionId]);
   const { selection, updateSelection } = useMessageSelector();
   const selectedMessages = useMemo(() => {
-    const ret: Conversation.SerializedMessage[] = [];
+    const ret: Conversation.ReadonlyMessage[] = [];
+
     if (exportConfig.includeContext) {
       ret.push(...session.pinnedInputs);
     }
-    ret.push(...session.messages.filter((m) => selection.has(m.id)));
+
+    ret.push(
+      ...Conversation(session.conversation)
+        .projectActive()
+        .filter((m) => selection.has(m.id)),
+    );
+
     return ret;
-  }, [exportConfig.includeContext, session.messages, session.pinnedInputs, selection]);
+  }, [exportConfig.includeContext, session.conversation, session.pinnedInputs, selection]);
+
   function renderPreview() {
     const previewProps = {
       messages: selectedMessages,
       topic: session.topic,
       includeReasoning: exportConfig.includeReasoning,
     };
+
     switch (exportConfig.format) {
       case "text":
         return <MarkdownPreviewer {...previewProps} />;
@@ -197,6 +208,7 @@ export function MessageExporter(props: ExporterProps) {
         return <ImagePreviewer {...previewProps} {...props} />;
     }
   }
+
   return (
     <>
       <Steps steps={steps} index={currentStepIndex} onStepChange={setCurrentStepIndex} />
@@ -280,13 +292,14 @@ export function PreviewActions(props: {
 }
 
 interface PreviewProps {
-  messages: Conversation.SerializedMessage[];
+  messages: Conversation.ReadonlyMessage[];
   topic: string;
   includeReasoning: boolean;
 }
 
 export function ImagePreviewer(props: PreviewProps & ExporterProps) {
   const requestScope = useRef(0);
+
   useEffect(
     () => () => {
       requestScope.current++;
@@ -294,8 +307,7 @@ export function ImagePreviewer(props: PreviewProps & ExporterProps) {
     [props.sessionId, props.active],
   );
 
-  const chatStore = useChatStore();
-  const session = chatStore.sessions.find((item) => item.id === props.sessionId)!;
+  const session = useChatStore((state) => state.sessions[props.sessionId]);
   const mask = session.mask;
   const config = useAppConfig();
 
@@ -303,9 +315,13 @@ export function ImagePreviewer(props: PreviewProps & ExporterProps) {
 
   const copy = async () => {
     toastManager.add({ title: Locale.Export.Image.Toast });
+
     try {
       const blob = await toBlob(previewRef.current!);
-      if (!blob) throw Error("Image export returned no data.");
+
+      if (!blob) {
+        throw Error("Image export returned no data.");
+      }
 
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       toastManager.add({ title: Locale.Copy.Success });
@@ -320,14 +336,19 @@ export function ImagePreviewer(props: PreviewProps & ExporterProps) {
 
   const download = async () => {
     const scope = requestScope.current;
+
     toastManager.add({ title: Locale.Export.Image.Toast });
+
     const dom = previewRef.current!;
 
     const isApp = getClientConfig()?.isApp;
 
     try {
       const blob = await toPng(dom);
-      if (!blob) throw Error("Image export returned no data.");
+
+      if (!blob) {
+        throw Error("Image export returned no data.");
+      }
 
       if (isMobile || (isApp && window.__TAURI__)) {
         if (isApp && window.__TAURI__) {
@@ -349,16 +370,20 @@ export function ImagePreviewer(props: PreviewProps & ExporterProps) {
             const response = await fetch(blob);
             const buffer = await response.arrayBuffer();
             const uint8Array = new Uint8Array(buffer);
+
             await writeFile(result, uint8Array);
             toastManager.add({ title: Locale.Download.Success });
           } else {
             toastManager.add({ title: Locale.Download.Failed });
           }
         } else {
-          if (scope === requestScope.current) props.onOpenImage(blob);
+          if (scope === requestScope.current) {
+            props.onOpenImage(blob);
+          }
         }
       } else {
         const link = document.createElement("a");
+
         link.download = `${props.topic}.png`;
         link.href = blob;
         link.click();
@@ -372,6 +397,7 @@ export function ImagePreviewer(props: PreviewProps & ExporterProps) {
 
   const refreshPreview = () => {
     const dom = previewRef.current;
+
     if (dom) {
       dom.innerHTML = dom.innerHTML; // Refresh the content of the preview by resetting its HTML for fix a bug glitching
     }
@@ -407,7 +433,9 @@ export function ImagePreviewer(props: PreviewProps & ExporterProps) {
             </div>
             <div className={styles["chat-info-item"]}>
               {Locale.Exporter.Time}:{" "}
-              {new Date(props.messages.at(-1)?.date ?? session.lastUpdate).toLocaleString()}
+              {props.messages.at(-1)?.createdAt
+                ? new Date(props.messages.at(-1)!.createdAt).toLocaleString()
+                : null}
             </div>
           </div>
         </div>
@@ -485,6 +513,7 @@ export function MarkdownPreviewer(props: PreviewProps) {
   const download = () => {
     downloadAs(mdText, `${props.topic}.md`);
   };
+
   return (
     <>
       <PreviewActions copy={copy} download={download} showCopy={true} />

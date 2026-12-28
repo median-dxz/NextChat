@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/shallow";
 import { useNavigate } from "react-router";
 
 import { getAvailableClientsCount, isMcpEnabled } from "@/app/mcp/actions";
@@ -52,12 +53,16 @@ const MCPAction = () => {
   useEffect(() => {
     const checkMcpStatus = async () => {
       const enabled = await isMcpEnabled();
+
       setMcpEnabled(enabled);
+
       if (enabled) {
         const count = await getAvailableClientsCount();
+
         setCount(count);
       }
     };
+
     checkMcpStatus();
   }, []);
 
@@ -89,11 +94,27 @@ export function ChatActions(props: {
   const { setAttachImages, setUploading } = props;
   const config = useAppConfig();
   const navigate = useNavigate();
-  const chatStore = useChatStore();
+  const chatStore = useChatStore(
+    useShallow(({ updateSession, setNextOutlineDelta }) => ({
+      updateSession,
+      setNextOutlineDelta,
+    })),
+  );
   const pluginStore = usePluginStore();
-  const session = chatStore.currentSession();
+  const session = useChatStore(
+    useShallow((state) => {
+      const { id, mask, pendingOutlineDelta, globalMemory } =
+        state.sessions[state.currentSessionId];
+
+      return { id, mask, pendingOutlineDelta, globalMemory };
+    }),
+  );
   const { select, dialogProps: selectorProps } = useSelector();
-  const cursorNode = session.messages.find((message) => message.id === session.activeCursorId);
+  const cursorLevel = useChatStore((state) => {
+    const { activeCursorId, nodes } = state.sessions[state.currentSessionId].conversation;
+
+    return activeCursorId ? nodes[activeCursorId].outlineLevel : undefined;
+  });
 
   // stop all responses
   const couldStop = useChatControllerStore((state) => state.runs.size > 0);
@@ -109,6 +130,7 @@ export function ChatActions(props: {
 
     if (defaultModel) {
       const arr = [defaultModel, ...filteredModels.filter((m) => m !== defaultModel)];
+
       return arr;
     } else {
       return filteredModels;
@@ -131,7 +153,10 @@ export function ChatActions(props: {
       value: `${m.name}@${m?.provider?.providerName}`,
     })),
     onSelection: (s: string[]) => {
-      if (s.length === 0) return;
+      if (s.length === 0) {
+        return;
+      }
+
       const [model, providerName] = getModelProvider(s[0]);
 
       chatStore.updateSession(session.id, (draft) => {
@@ -144,6 +169,7 @@ export function ChatActions(props: {
         const selectedModel = models.find(
           (m) => m.name == model && m?.provider?.providerName == providerName,
         );
+
         toastManager.add({ title: selectedModel?.displayName ?? "" });
       } else {
         toastManager.add({ title: model });
@@ -162,6 +188,7 @@ export function ChatActions(props: {
       chatStore.updateSession(session.id, (draft) => {
         draft.mask.modelConfig[field] = value;
       });
+
       toastManager.add({ title: value });
     },
   });
@@ -225,14 +252,14 @@ export function ChatActions(props: {
             text={Locale.Chat.InputActions.OutlineIn}
             icon={<span aria-hidden="true">↳+</span>}
             active={session.pendingOutlineDelta === 1}
-            disabled={!cursorNode}
+            disabled={cursorLevel === undefined}
           />
           <ActionButton
             onClick={() => chatStore.setNextOutlineDelta(session.id, -1)}
             text={Locale.Chat.InputActions.OutlineOut}
             icon={<span aria-hidden="true">↰−</span>}
             active={session.pendingOutlineDelta === -1}
-            disabled={!cursorNode || cursorNode.outlineLevel <= 1}
+            disabled={cursorLevel === undefined || cursorLevel <= 1}
           />
           <ActionButton
             onClick={props.openMemory}

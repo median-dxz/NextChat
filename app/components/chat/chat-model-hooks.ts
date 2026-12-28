@@ -8,7 +8,7 @@ import type { useAllModels } from "../../utils/hooks";
 export function useEnsureAvailableModel(
   chatStore: Pick<ReturnType<typeof useChatStore.getState>, "updateSession">,
   config: Pick<ReturnType<typeof useAppConfig.getState>, "modelConfig" | "update">,
-  session: ChatSession,
+  session: Pick<ChatSession, "id" | "mask">,
   models: ReadonlyArray<ReturnType<typeof useAllModels>[number]>,
 ) {
   const currentModel = session.mask.modelConfig.model;
@@ -21,10 +21,16 @@ export function useEnsureAvailableModel(
     const isUnavailableModel = !models.some((model) => {
       return model.name === currentModel;
     });
-    if (!isUnavailableModel || models.length === 0) return;
+
+    if (!isUnavailableModel || models.length === 0) {
+      return;
+    }
 
     const nextModel = models.find((model) => model.isDefault) ?? models[0];
-    if (!nextModel) return;
+
+    if (!nextModel) {
+      return;
+    }
 
     const nextProviderName = (nextModel.provider?.providerName ??
       ServiceProvider.OpenAI) as ServiceProvider;
@@ -35,6 +41,7 @@ export function useEnsureAvailableModel(
       if (globalModel === nextModel.name && globalProviderName === nextProviderName) {
         return;
       }
+
       updateConfig((config) => {
         config.modelConfig.model = nextModel.name;
         config.modelConfig.providerName = nextProviderName;
@@ -42,16 +49,11 @@ export function useEnsureAvailableModel(
     } else {
       // A detached session owns its model and must not rewrite global config.
       chatStore.updateSession(session.id, (session) => {
-        if (
-          session.mask.modelConfig.model === nextModel.name &&
-          session.mask.modelConfig.providerName === nextProviderName
-        ) {
-          return false;
-        }
         session.mask.modelConfig.model = nextModel.name;
         session.mask.modelConfig.providerName = nextProviderName;
       });
     }
+
     toastManager.add({
       title:
         nextModel.provider?.providerName == "ByteDance"
@@ -72,7 +74,7 @@ export function useEnsureAvailableModel(
 
 export function useSyncGlobalModelConfig(
   chatStore: Pick<ReturnType<typeof useChatStore.getState>, "updateSession">,
-  session: ChatSession,
+  session: Pick<ChatSession, "id" | "mask">,
   modelConfig: ModelConfig,
 ) {
   useEffect(() => {
@@ -82,7 +84,7 @@ export function useSyncGlobalModelConfig(
 
     chatStore.updateSession(session.id, (session) => {
       if (!session.mask.syncGlobalConfig || isEqual(session.mask.modelConfig, modelConfig)) {
-        return false;
+        return;
       }
 
       session.mask.modelConfig = { ...modelConfig };

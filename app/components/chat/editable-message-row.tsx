@@ -14,7 +14,7 @@ import { Select } from "../ui-lib";
 import styles from "./editable-message-row.module.scss";
 
 interface EditableMessageRowProps {
-  message: Conversation.Node;
+  message: Conversation.ReadonlyNode;
   index: number;
   outlineBoundary: boolean;
   dispatch(command: ChatSessionEditorCommand): void;
@@ -31,6 +31,7 @@ export function EditableMessageRow({
     type: "insert-node" as const,
     previousId: message.id,
   };
+
   return (
     <Draggable
       draggableId={message.id}
@@ -86,6 +87,7 @@ export function EditableMessageRow({
                         aria-label={`${Locale.Chat.Graph.Role} ${index + 1}`}
                         onChange={(event) => {
                           const role = event.currentTarget.value as Conversation.Message["role"];
+
                           dispatch({
                             type: "set-node-role",
                             nodeId: message.id,
@@ -118,6 +120,7 @@ export function EditableMessageRow({
                   }}
                   onChange={(event) => {
                     const text = event.target.value;
+
                     dispatch({ type: "set-node-text", nodeId: message.id, text });
                   }}
                 />

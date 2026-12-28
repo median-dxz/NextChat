@@ -1,8 +1,12 @@
-import { enableMapSet, produce } from "immer";
-import { createCoverageDigest, type Node } from "./node";
-import type { Workspace } from "./workspace";
-
-enableMapSet();
+import { current, isDraft } from "immer";
+import {
+  createCoverageDigest,
+  createMessage,
+  type MessageInput,
+  type NodeDraft,
+  type Node,
+  type ReadonlyNode,
+} from "./node";
 
 export interface GlobalMemory {
   enabled: boolean;
@@ -12,50 +16,53 @@ export interface GlobalMemory {
 }
 
 export interface State {
-  messages: Node[];
+  nodes: Record<string, Node>;
   rootNodeId?: string;
   activeCursorId?: string;
 }
 
 export interface Index {
-  nodesById: Map<string, Node>;
-  positionById: Map<string, number>;
   childrenByParentId: Map<string, Node[]>;
   sameLevelChildByParentId: Map<string, Node>;
 }
 
-export interface NodeApi<TResult> {
-  readonly value: Node;
-  readonly parent: Node | undefined;
-  readonly sameLevelSuccessor: Node | undefined;
-  readonly branches: Node[];
-
-  shiftLevel(outlineDelta: -1 | 0 | 1): TResult;
-  setBranch(branch?: string | Node): TResult;
-  remove(): TResult;
+export interface NodeReader {
+  readonly value: ReadonlyNode;
+  readonly parent: this | undefined;
+  readonly sameLevelSuccessor: this | undefined;
+  readonly branches: readonly this[];
 }
 
-export interface Api<TResult> {
-  readonly state: State;
+export interface NodeEditor extends NodeReader {
+  shiftLevel(outlineDelta: -1 | 0 | 1): void;
+  setBranch(branch?: string | Node): void;
+  remove(): void;
+  update(fn: (node: NodeDraft) => void): void;
+  replace(message: MessageInput & Partial<NodeDraft>, updatedAt: number): void;
+}
 
+export interface GraphReader<TNode extends NodeReader = NodeReader> {
+  readonly root?: TNode;
+  readonly cursor?: TNode;
   validate(): void;
-  projectActive(): Node[];
-  projectToCursor(): Node[];
-  projectTo(nodeId: string): Node[];
-  moveCursor(nodeId: string): TResult;
-  node(nodeId: string): NodeApi<TResult>;
-  findNode(nodeId: string): NodeApi<TResult> | undefined;
-  insert(input: Node): TResult;
-  /** Inserts after previousId in the active projection; undefined prepends. */
-  insertProjected(input: Node, previousId?: string): TResult;
-  swap(firstId: string, secondId: string): TResult;
-  clone(createId: () => string): {
-    conversation: TResult;
-    ids: Map<string, string>;
-  };
+  node(id: string): TNode;
+  findNode(id: string): TNode | undefined;
+  projectActive(): readonly ReadonlyNode[];
+  projectToCursor(): readonly ReadonlyNode[];
+  projectTo(id: string): readonly ReadonlyNode[];
+  tryProjectTo(id: string): readonly ReadonlyNode[] | undefined;
+  clone(createId: () => string): State;
 }
 
-const createMemory = (): GlobalMemory => {
+export interface GraphEditor extends GraphReader<NodeEditor> {
+  moveCursor(id: string): void;
+  insert(input: Node): void;
+  insertReply(input: Node, userId: string): void;
+  insertProjected(input: Node, previousId?: string): void;
+  swap(firstId: string, secondId: string): void;
+}
+
+export const createMemory = (): GlobalMemory => {
   return {
     enabled: false,
     prompt: "",
@@ -64,255 +71,196 @@ const createMemory = (): GlobalMemory => {
   };
 };
 
-export function buildIndex(nodes: Node[]): Index {
-  const nodesById = new Map<string, Node>();
-  const positionById = new Map<string, number>();
+function buildIndex(nodes: State["nodes"]): Index {
   const childrenByParentId = new Map<string, Node[]>();
   const sameLevelChildByParentId = new Map<string, Node>();
 
-  for (const [position, node] of nodes.entries()) {
-    if (nodesById.has(node.id)) {
-      throw new Error(`Duplicate conversation node id: ${node.id}`);
+  for (const node of Object.values(nodes)) {
+    if (!node.parentId) {
+      continue;
     }
-    nodesById.set(node.id, node);
-    positionById.set(node.id, position);
-  }
 
-  for (const node of nodes) {
-    if (!node.parentId) continue;
-    const parent = nodesById.get(node.parentId);
+    const parent = nodes[node.parentId];
+
     if (!parent) {
       throw new Error(`Missing parent ${node.parentId} for node ${node.id}`);
     }
+
     if (
       node.outlineLevel !== parent.outlineLevel &&
       node.outlineLevel !== parent.outlineLevel + 1
     ) {
       throw new Error(`Invalid outline transition ${parent.outlineLevel} -> ${node.outlineLevel}`);
     }
+
     const children = childrenByParentId.get(parent.id) ?? [];
+
     children.push(node);
     childrenByParentId.set(parent.id, children);
+
     if (node.outlineLevel === parent.outlineLevel) {
       if (sameLevelChildByParentId.has(parent.id)) {
         throw new Error(`Multiple same-level children for node ${parent.id}`);
       }
+
       sameLevelChildByParentId.set(parent.id, node);
     }
   }
 
-  return { nodesById, positionById, childrenByParentId, sameLevelChildByParentId };
+  return { childrenByParentId, sameLevelChildByParentId };
 }
 
 export function validate(graph: State, index: Index) {
-  if (graph.messages.length === 0) {
+  const nodes = Object.values(graph.nodes);
+
+  if (nodes.length === 0) {
     if (graph.rootNodeId || graph.activeCursorId) {
       throw new Error("Empty conversation graph cannot have root or cursor");
     }
+
     return;
   }
 
-  const roots = graph.messages.filter((node) => !node.parentId);
+  const roots = nodes.filter((node) => !node.parentId);
+
   if (roots.length !== 1 || roots[0].id !== graph.rootNodeId) {
     throw new Error("Conversation graph must have exactly one declared root");
   }
+
   if (roots[0].outlineLevel !== 1) {
     throw new Error("Conversation graph root must be at outline level 1");
   }
-  if (!graph.activeCursorId || !index.nodesById.has(graph.activeCursorId)) {
+
+  if (!graph.activeCursorId || !Object.hasOwn(graph.nodes, graph.activeCursorId)) {
     throw new Error("Conversation graph cursor must reference a node");
   }
 
-  for (const node of graph.messages) {
-    if (
-      Array.isArray(node.content) &&
-      node.content.some((part) =>
-        part.type === "text"
-          ? typeof part.text !== "string"
-          : part.type === "image_url"
-            ? typeof part.image_url?.url !== "string"
-            : true,
-      )
-    ) {
-      throw new Error(`Invalid conversation content for node ${node.id}`);
-    }
+  for (const node of nodes) {
     if (!Number.isInteger(node.outlineLevel) || node.outlineLevel < 1) {
       throw new Error(`Invalid outline level for node ${node.id}`);
     }
+
     if (node.activeBranchRootId) {
-      const branch = index.nodesById.get(node.activeBranchRootId);
+      const branch = graph.nodes[node.activeBranchRootId];
+
       if (!branch || branch.parentId !== node.id || branch.outlineLevel !== node.outlineLevel + 1) {
         throw new Error(`Invalid active branch for node ${node.id}`);
       }
     }
   }
 
-  const colors = new Map<string, "visiting" | "visited">();
   const connectedToRoot = new Set<string>();
-  const visit = (nodeId: string, connected: boolean) => {
-    const color = colors.get(nodeId);
-    if (color === "visiting") {
-      throw new Error(`Conversation graph contains a cycle at ${nodeId}`);
-    }
-    if (color === "visited") return;
 
-    colors.set(nodeId, "visiting");
-    if (connected) connectedToRoot.add(nodeId);
-    for (const child of index.childrenByParentId.get(nodeId) ?? []) {
-      visit(child.id, connected);
-    }
-    colors.set(nodeId, "visited");
-  };
+  // Each non-root node has one parent, so a cycle cannot be reached from the root.
+  collectSubtree(index, graph.rootNodeId!, connectedToRoot);
 
-  visit(graph.rootNodeId!, true);
-  for (const node of graph.messages) visit(node.id, false);
-  if (connectedToRoot.size !== graph.messages.length) {
-    const disconnected = graph.messages.find((node) => !connectedToRoot.has(node.id))!;
+  if (connectedToRoot.size !== nodes.length) {
+    const disconnected = nodes.find((node) => !connectedToRoot.has(node.id))!;
+
     throw new Error(`Node ${disconnected.id} is not connected to the root`);
   }
 
-  if (!projectActive(graph, index).some((node) => node.id === graph.activeCursorId)) {
+  if (!project(graph, index).some((node) => node.id === graph.activeCursorId)) {
     throw new Error("Conversation graph cursor must stay in the active projection");
   }
 }
 
-function shiftLevel(
-  graph: State,
-  index: Index,
-  target: Node,
-  parent: Node,
-  outlineDelta: -1 | 1,
-): State {
-  const subtreeIds = new Set<string>();
-  const visit = (id: string) => {
-    subtreeIds.add(id);
-    for (const child of index.childrenByParentId.get(id) ?? []) visit(child.id);
-  };
-
-  visit(target.id);
-
-  let targetChainTail = target;
-  let targetSuccessor = index.sameLevelChildByParentId.get(targetChainTail.id);
-
-  while (targetSuccessor) {
-    targetChainTail = targetSuccessor;
-    targetSuccessor = index.sameLevelChildByParentId.get(targetChainTail.id);
+function project(graph: State, index: Index) {
+  if (!graph.rootNodeId) {
+    return [];
   }
-
-  const parentSuccessor = index.sameLevelChildByParentId.get(parent.id);
-
-  const candidate = produce(graph, (draft) => {
-    for (const nodeId of subtreeIds) {
-      draft.messages[index.positionById.get(nodeId)!].outlineLevel += outlineDelta;
-    }
-
-    const draftParent = draft.messages[index.positionById.get(parent.id)!];
-
-    if (outlineDelta === -1 && draftParent.activeBranchRootId === target.id) {
-      draftParent.activeBranchRootId = undefined;
-    } else if (outlineDelta === 1) {
-      draftParent.activeBranchRootId = target.id;
-    }
-
-    if (outlineDelta === -1 && parentSuccessor) {
-      draft.messages[index.positionById.get(parentSuccessor.id)!].parentId = targetChainTail.id;
-    }
-  });
-
-  const candidateIndex = buildIndex(candidate.messages);
-
-  if (projectActive(candidate, candidateIndex).some((node) => node.id === graph.activeCursorId)) {
-    return candidate;
-  }
-
-  if (outlineDelta === -1) {
-    return produce(candidate, (draft) => {
-      draft.activeCursorId = parent.id;
-    });
-  }
-
-  let branchTail = candidateIndex.nodesById.get(target.id)!;
-  let successor = candidateIndex.sameLevelChildByParentId.get(branchTail.id);
-
-  while (successor) {
-    branchTail = successor;
-    successor = candidateIndex.sameLevelChildByParentId.get(branchTail.id);
-  }
-
-  return produce(candidate, (draft) => {
-    draft.activeCursorId = branchTail.id;
-  });
-}
-
-export function projectActive(graph: State, index: Index) {
-  if (!graph.rootNodeId) return [];
 
   const result: Node[] = [];
 
   const visit = (nodeId: string) => {
-    const node = index.nodesById.get(nodeId)!;
+    const node = graph.nodes[nodeId];
+
     result.push(node);
 
-    if (node.activeBranchRootId) visit(node.activeBranchRootId);
+    if (node.activeBranchRootId) {
+      visit(node.activeBranchRootId);
+    }
+
     const sameLevelChild = index.sameLevelChildByParentId.get(node.id);
-    if (sameLevelChild) visit(sameLevelChild.id);
+
+    if (sameLevelChild) {
+      visit(sameLevelChild.id);
+    }
   };
 
   visit(graph.rootNodeId);
+
   return result;
 }
 
-function setBranch(graph: State, index: Index, parent: Node, branch?: Node): State {
-  const candidate = produce(graph, (draft) => {
-    draft.messages[index.positionById.get(parent.id)!].activeBranchRootId = branch?.id;
-  });
+const indexes = new WeakMap<State["nodes"], Index>();
+const activePaths = new WeakMap<State, Node[]>();
 
-  const updatedParent = candidate.messages[index.positionById.get(parent.id)!];
-  const nodesById = new Map(index.nodesById);
-  nodesById.set(parent.id, updatedParent);
+export function queries(state: State) {
+  // Newly inserted nodes can be plain objects even while the tree is a draft.
+  const draft = isDraft(state);
 
-  const candidateIndex = { ...index, nodesById };
+  function index() {
+    if (draft) {
+      return buildIndex(state.nodes);
+    }
 
-  if (projectActive(candidate, candidateIndex).some((node) => node.id === graph.activeCursorId)) {
-    return candidate;
+    let result = indexes.get(state.nodes);
+
+    if (!result) {
+      result = buildIndex(state.nodes);
+      indexes.set(state.nodes, result);
+    }
+
+    return result;
   }
 
-  if (branch === undefined) {
-    return produce(candidate, (draft) => {
-      draft.activeCursorId = parent.id;
-    });
+  function projectActive() {
+    if (draft) {
+      return project(state, index());
+    }
+
+    let result = activePaths.get(state);
+
+    if (!result) {
+      result = project(state, index());
+      activePaths.set(state, result);
+    }
+
+    return result;
   }
 
-  let branchTail = branch;
-  let successor = candidateIndex.sameLevelChildByParentId.get(branchTail.id);
+  function tryProjectTo(id: string) {
+    const path = projectActive();
+    const end = path.findIndex((n) => n.id === id);
 
-  while (successor) {
-    branchTail = successor;
-    successor = candidateIndex.sameLevelChildByParentId.get(branchTail.id);
+    if (end >= 0) {
+      return path.slice(0, end + 1);
+    }
   }
 
-  return produce(candidate, (draft) => {
-    draft.activeCursorId = branchTail.id;
-  });
+  function projectTo(id: string) {
+    const path = tryProjectTo(id);
+
+    if (!path) {
+      throw new Error("Conversation target must stay in the active projection");
+    }
+
+    return path;
+  }
+
+  return {
+    state,
+    draft,
+    index,
+    projectActive,
+    tryProjectTo,
+    projectTo,
+    projectToCursor: () => (state.activeCursorId ? projectTo(state.activeCursorId) : []),
+  };
 }
 
-function createBranch(graph: State, index: Index, parent: Node, branch: Node) {
-  const candidate = produce(graph, (draft) => {
-    draft.messages.push(branch);
-  });
-
-  const createdBranch = candidate.messages.at(-1)!;
-  const candidateIndex = produce(index, (draft) => {
-    draft.nodesById.set(createdBranch.id, createdBranch);
-    draft.positionById.set(createdBranch.id, candidate.messages.length - 1);
-    draft.childrenByParentId.set(parent.id, [
-      ...(draft.childrenByParentId.get(parent.id) ?? []),
-      createdBranch,
-    ]);
-  });
-
-  return setBranch(candidate, candidateIndex, parent, createdBranch);
-}
+export type Queries = ReturnType<typeof queries>;
 
 function prepareNodeForInsertion(
   input: Node,
@@ -320,203 +268,128 @@ function prepareNodeForInsertion(
   outlineLevel = parent?.outlineLevel ?? 1,
 ): Node {
   return {
-    ...input,
+    ...structuredClone(isDraft(input) ? current(input) : input),
     parentId: parent?.id,
     outlineLevel,
     activeBranchRootId: undefined,
   };
 }
 
-function insert(graph: State, index: Index, node: Node, anchor?: Node): State {
-  return produce(graph, (draft) => {
-    if (!anchor) {
-      draft.messages.push(node);
-      draft.rootNodeId = node.id;
-      draft.activeCursorId = node.id;
-      return;
-    }
-
-    const successor = index.sameLevelChildByParentId.get(anchor.id);
-
-    if (successor) {
-      draft.messages[index.positionById.get(successor.id)!].parentId = node.id;
-    }
-
-    draft.messages.push(node);
-    draft.activeCursorId = node.id;
-  });
-}
-
 function projectedInsertionPosition(graph: State, index: Index, previousId?: string) {
-  const projection = projectActive(graph, index);
   if (!previousId) {
-    return { next: projection[0], parent: undefined, branch: undefined };
+    return { parent: undefined, branch: undefined };
   }
 
+  const projection = project(graph, index);
   const previousIndex = projection.findIndex((node) => node.id === previousId);
+
   if (previousIndex < 0) {
     throw new Error("Inserted nodes must follow an active projected node");
   }
 
   const previous = projection[previousIndex];
   const next = projection[previousIndex + 1];
+
   const targetLevel = next
     ? Math.min(previous.outlineLevel, next.outlineLevel)
     : previous.outlineLevel;
 
   let parent = previous;
+
   while (parent.outlineLevel > targetLevel && parent.parentId) {
-    parent = index.nodesById.get(parent.parentId)!;
+    parent = graph.nodes[parent.parentId];
   }
 
   return {
-    next,
     parent,
     branch: next && next.outlineLevel > targetLevel ? next : undefined,
   };
 }
 
-function insertProjected(graph: State, index: Index, input: Node, previousId?: string): State {
-  const { next, parent, branch } = projectedInsertionPosition(graph, index, previousId);
-
-  if (!parent) {
-    const root = prepareNodeForInsertion(input);
-
-    if (!next) return insert(graph, index, root);
-
-    return produce(graph, (draft) => {
-      draft.messages[index.positionById.get(next.id)!].parentId = root.id;
-      draft.messages.push(root);
-      draft.rootNodeId = root.id;
-      draft.activeCursorId = root.id;
-    });
-  }
-
-  const node = prepareNodeForInsertion(input, parent);
-
-  let inserted = insert(graph, index, node, parent);
-
-  if (branch) {
-    inserted = produce(inserted, (draft) => {
-      draft.messages[index.positionById.get(parent.id)!].activeBranchRootId = undefined;
-      draft.messages.at(-1)!.activeBranchRootId = branch.id;
-      draft.messages[index.positionById.get(branch.id)!].parentId = node.id;
-      draft.activeCursorId = node.id;
-    });
-  }
-
-  return inserted;
-}
-
-function getSameLevelChain(index: Index, node: Node) {
+function getSameLevelChain(graph: State, index: Index, node: Node) {
   let root = node;
+
   while (root.parentId) {
-    const parent = index.nodesById.get(root.parentId)!;
-    if (parent.outlineLevel !== root.outlineLevel) break;
+    const parent = graph.nodes[root.parentId];
+
+    if (parent.outlineLevel !== root.outlineLevel) {
+      break;
+    }
+
     root = parent;
   }
+
   const chain: Node[] = [];
   let current: Node | undefined = root;
+
   while (current) {
     chain.push(current);
     current = index.sameLevelChildByParentId.get(current.id);
   }
+
   return chain;
 }
 
-function swap(
-  graph: State,
-  index: Index,
-  chain: Node[],
-  firstIndex: number,
-  secondIndex: number,
-): State {
-  const oldRoot = chain[0];
-  const reordered = chain.slice();
-  [reordered[firstIndex], reordered[secondIndex]] = [reordered[secondIndex], reordered[firstIndex]];
+function getSameLevelTail(index: Index, node: Node): Node {
+  let tail = node;
 
-  return produce(graph, (draft) => {
-    reordered.forEach((node, position) => {
-      draft.messages[index.positionById.get(node.id)!].parentId =
-        position === 0 ? oldRoot.parentId : reordered[position - 1].id;
-    });
+  while (index.sameLevelChildByParentId.has(tail.id)) {
+    tail = index.sameLevelChildByParentId.get(tail.id)!;
+  }
 
-    if (graph.rootNodeId === oldRoot.id) {
-      draft.rootNodeId = reordered[0].id;
-    }
-
-    if (oldRoot.parentId) {
-      const owner = index.nodesById.get(oldRoot.parentId)!;
-      if (owner.activeBranchRootId === oldRoot.id) {
-        draft.messages[index.positionById.get(owner.id)!].activeBranchRootId = reordered[0].id;
-      }
-    }
-  });
+  return tail;
 }
 
-function removeBranch(index: Index, branchId: string, removed: Set<string>) {
+function collectSubtree(index: Index, branchId: string, collected: Set<string>) {
   const visit = (nodeId: string) => {
-    removed.add(nodeId);
+    collected.add(nodeId);
+
     for (const child of index.childrenByParentId.get(nodeId) ?? []) {
       visit(child.id);
     }
   };
+
   visit(branchId);
 }
 
-function remove(graph: State, index: Index, node: Node): State {
-  const parent = node.parentId ? index.nodesById.get(node.parentId) : undefined;
-  const sameLevelSuccessor = index.sameLevelChildByParentId.get(node.id);
-  const removed = new Set([node.id]);
-
-  for (const child of index.childrenByParentId.get(node.id) ?? []) {
-    if (child.outlineLevel > node.outlineLevel) {
-      removeBranch(index, child.id, removed);
-    }
-  }
-  return produce(graph, (draft) => {
-    if (sameLevelSuccessor) {
-      draft.messages[index.positionById.get(sameLevelSuccessor.id)!].parentId = node.parentId;
-    }
-
-    if (parent?.activeBranchRootId === node.id) {
-      draft.messages[index.positionById.get(parent.id)!].activeBranchRootId =
-        sameLevelSuccessor?.id;
-    }
-
-    if (graph.rootNodeId === node.id) {
-      draft.rootNodeId = sameLevelSuccessor?.id;
-    }
-
-    if (graph.activeCursorId && removed.has(graph.activeCursorId)) {
-      draft.activeCursorId = parent?.id ?? sameLevelSuccessor?.id;
-    }
-    draft.messages = draft.messages.filter((candidate) => !removed.has(candidate.id));
-  });
-}
-
 function clone(graph: State, createId: () => string) {
-  const cloned = structuredClone(graph);
+  const cloned = structuredClone(isDraft(graph) ? current(graph) : graph);
   const ids = new Map<string, string>();
 
-  for (const node of cloned.messages) {
+  for (const node of Object.values(cloned.nodes)) {
     ids.set(node.id, createId());
   }
 
   const remapId = (id?: string) => (id === undefined ? undefined : ids.get(id));
 
-  for (const node of cloned.messages) {
+  for (const node of Object.values(cloned.nodes)) {
+    // The request still belongs to the original session and node.
+    node.streaming = false;
     node.id = remapId(node.id)!;
     node.parentId = remapId(node.parentId);
     node.activeBranchRootId = remapId(node.activeBranchRootId);
 
     for (const [kind, summary] of Object.entries(node.nodeSummaries ?? {})) {
-      if (!summary) continue;
+      if (!summary) {
+        continue;
+      }
+
       const sourceNodeIds = summary.sourceNodeIds.map(remapId);
+
       if (sourceNodeIds.some((id) => !id)) {
         delete node.nodeSummaries![kind as keyof typeof node.nodeSummaries];
         continue;
       }
+
+      const sources = summary.sourceNodeIds.map((id) => graph.nodes[id]);
+
+      // Digests include IDs. Recompute only for summaries that were fresh before cloning.
+      if (summary.sourceDigest === createCoverageDigest(sources)) {
+        summary.sourceDigest = createCoverageDigest(
+          sources.map((source) => ({ ...source, id: ids.get(source.id)! })),
+        );
+      }
+
       summary.sourceNodeIds = sourceNodeIds as string[];
     }
   }
@@ -524,169 +397,298 @@ function clone(graph: State, createId: () => string) {
   cloned.rootNodeId = remapId(cloned.rootNodeId);
   cloned.activeCursorId = remapId(cloned.activeCursorId);
 
-  const nodesById = new Map(cloned.messages.map((node) => [node.id, node]));
-  for (const node of cloned.messages) {
-    for (const summary of Object.values(node.nodeSummaries ?? {})) {
-      if (!summary) continue;
-      const sources = summary.sourceNodeIds.map((id) => nodesById.get(id)!);
+  cloned.nodes = Object.fromEntries(Object.values(cloned.nodes).map((node) => [node.id, node]));
 
-      summary.sourceDigest = createCoverageDigest(sources);
-    }
-  }
-
-  return { graph: cloned, ids };
+  return cloned;
 }
 
-function bindGraph<TResult>(workspace: Workspace, commit: (state: State) => TResult): Api<TResult> {
-  const state = workspace.state;
-  const getIndex = () => workspace.index;
-  const getValidatedIndex = () => workspace.validatedIndex;
+export function Graph(q: Queries): GraphEditor {
+  const { state, index, projectActive, projectTo, projectToCursor, tryProjectTo } = q;
+  const nodes = state.nodes;
 
-  const bindNode = (value: Node, index: Index): NodeApi<TResult> => {
+  function insert(input: Node, anchor?: Node) {
+    if (Object.hasOwn(nodes, input.id)) {
+      throw new Error(`Duplicate conversation node id: ${input.id}`);
+    }
+
+    const node = prepareNodeForInsertion(input, anchor);
+
+    if (anchor) {
+      const next = index().sameLevelChildByParentId.get(anchor.id);
+
+      if (next) {
+        next.parentId = node.id;
+      }
+    } else {
+      if (state.rootNodeId) {
+        nodes[state.rootNodeId].parentId = node.id;
+      }
+
+      state.rootNodeId = node.id;
+    }
+
+    nodes[node.id] = node;
+    state.activeCursorId = node.id;
+
+    return node;
+  }
+
+  function restoreCursor(parent: Node, branch?: Node) {
+    const relationships = index();
+
+    if (project(state, relationships).some((n) => n.id === state.activeCursorId)) {
+      return;
+    }
+
+    state.activeCursorId = branch ? getSameLevelTail(relationships, branch).id : parent.id;
+  }
+
+  function node(id: string): NodeEditor {
+    if (!Object.hasOwn(nodes, id)) {
+      throw new Error(`Missing conversation node ${id}`);
+    }
+
     return {
-      value,
+      get value() {
+        return nodes[id];
+      },
 
       get parent() {
-        return value.parentId ? index.nodesById.get(value.parentId) : undefined;
+        const parentId = nodes[id].parentId;
+
+        return parentId ? node(parentId) : undefined;
       },
 
       get sameLevelSuccessor() {
-        return index.sameLevelChildByParentId.get(value.id);
+        const next = index().sameLevelChildByParentId.get(id);
+
+        return next ? node(next.id) : undefined;
       },
 
       get branches() {
-        return (index.childrenByParentId.get(value.id) ?? []).filter(
-          (child) => child.outlineLevel === value.outlineLevel + 1,
-        );
+        return (index().childrenByParentId.get(id) ?? [])
+          .filter((n) => n.outlineLevel > nodes[id].outlineLevel)
+          .map((n) => node(n.id));
       },
 
-      shiftLevel: (outlineDelta) => {
-        const index = getValidatedIndex();
-        if (outlineDelta === 0) return commit(state);
-        if (!value.parentId) {
+      update(fn) {
+        fn(nodes[id]);
+      },
+
+      replace(message, updatedAt) {
+        const target = nodes[id];
+
+        Object.assign(
+          target,
+          createMessage({ ...message, id, createdAt: target.createdAt, updatedAt }),
+        );
+
+        delete target.nodeSummaries;
+      },
+
+      shiftLevel(delta) {
+        if (!delta) {
+          return;
+        }
+
+        const target = nodes[id];
+
+        if (!target.parentId) {
           throw new Error("The root node cannot change outline level");
         }
-        const parent = index.nodesById.get(value.parentId)!;
-        const targetLevel = value.outlineLevel + outlineDelta;
-        if (targetLevel !== parent.outlineLevel && targetLevel !== parent.outlineLevel + 1) {
+
+        const parent = nodes[target.parentId];
+        const level = target.outlineLevel + delta;
+
+        if (level !== parent.outlineLevel && level !== parent.outlineLevel + 1) {
           throw new Error("Invalid outline level change");
         }
-        return commit(shiftLevel(state, index, value, parent, outlineDelta));
-      },
 
-      setBranch: (branch) => {
-        const index = getValidatedIndex();
-        if (branch === undefined) {
-          return commit(setBranch(state, index, value));
+        const relationships = index();
+        const subtree = new Set<string>();
+
+        collectSubtree(relationships, id, subtree);
+
+        for (const childId of subtree) {
+          nodes[childId].outlineLevel += delta;
         }
 
-        let resolved: Node | undefined;
-        if (typeof branch === "string") {
-          resolved = index.nodesById.get(branch);
+        if (delta === 1) {
+          parent.activeBranchRootId = id;
         } else {
-          resolved = index.nodesById.get(branch.id);
-        }
+          if (parent.activeBranchRootId === id) {
+            parent.activeBranchRootId = undefined;
+          }
 
-        if (!resolved) {
-          if (typeof branch === "string") {
-            throw new Error(`Missing conversation node ${branch}`);
-          } else {
-            resolved = prepareNodeForInsertion(branch, value, value.outlineLevel + 1);
-            return commit(createBranch(state, index, value, resolved));
+          // Use the pre-shift index until the promoted chain and the old successor are linked.
+          const successor = relationships.sameLevelChildByParentId.get(parent.id);
+
+          if (successor) {
+            successor.parentId = getSameLevelTail(relationships, target).id;
           }
         }
 
-        if (resolved.parentId !== value.id || resolved.outlineLevel !== value.outlineLevel + 1) {
-          throw new Error(`Node ${resolved.id} is not a branch of ${value.id}`);
-        }
-
-        return commit(setBranch(state, index, value, resolved));
+        restoreCursor(parent, delta === 1 ? target : undefined);
       },
 
-      remove: () => commit(remove(state, getValidatedIndex(), value)),
-    };
-  };
+      setBranch(input) {
+        const parent = nodes[id];
+        let branch: Node | undefined;
 
-  const findNode = (nodeId: string): NodeApi<TResult> | undefined => {
-    const index = getIndex();
-    const value = index.nodesById.get(nodeId);
-    return value ? bindNode(value, index) : undefined;
-  };
+        if (typeof input === "string") {
+          if (!Object.hasOwn(nodes, input)) {
+            throw new Error(`Missing conversation node ${input}`);
+          }
+
+          branch = nodes[input];
+
+          if (branch.parentId !== id || branch.outlineLevel !== parent.outlineLevel + 1) {
+            throw new Error(`Node ${branch.id} is not a branch of ${id}`);
+          }
+        } else if (input !== undefined) {
+          if (Object.hasOwn(nodes, input.id)) {
+            throw new Error(`Duplicate conversation node id: ${input.id}`);
+          }
+
+          branch = prepareNodeForInsertion(input, parent, parent.outlineLevel + 1);
+          nodes[branch.id] = branch;
+        }
+
+        parent.activeBranchRootId = branch?.id;
+        restoreCursor(parent, branch);
+      },
+
+      remove() {
+        const value = nodes[id];
+        const parent = value.parentId ? nodes[value.parentId] : undefined;
+        const relationships = index();
+        const next = relationships.sameLevelChildByParentId.get(id);
+        const removed = new Set([id]);
+
+        for (const child of relationships.childrenByParentId.get(id) ?? []) {
+          if (child.outlineLevel > value.outlineLevel) {
+            collectSubtree(relationships, child.id, removed);
+          }
+        }
+
+        if (next) {
+          next.parentId = value.parentId;
+        }
+
+        if (parent?.activeBranchRootId === id) {
+          parent.activeBranchRootId = next?.id;
+        }
+
+        if (state.rootNodeId === id) {
+          state.rootNodeId = next?.id;
+        }
+
+        if (state.activeCursorId && removed.has(state.activeCursorId)) {
+          state.activeCursorId = parent?.id ?? next?.id;
+        }
+
+        for (const key of removed) {
+          delete nodes[key];
+        }
+      },
+    };
+  }
 
   return {
-    state,
-    validate() {
-      getValidatedIndex();
-    },
-    projectActive: () => workspace.projectActive(),
-    projectToCursor: () => workspace.projectToCursor(),
-    projectTo: (nodeId) => {
-      return workspace.projectTo(nodeId);
+    get root() {
+      return state.rootNodeId ? node(state.rootNodeId) : undefined;
     },
 
-    moveCursor: (nodeId) => {
-      if (!workspace.projectActive().some((node) => node.id === nodeId)) {
+    get cursor() {
+      return state.activeCursorId ? node(state.activeCursorId) : undefined;
+    },
+
+    node,
+    findNode: (id) => (Object.hasOwn(nodes, id) ? node(id) : undefined),
+    validate: () => validate(state, index()),
+    projectActive,
+    projectTo,
+    tryProjectTo,
+    projectToCursor,
+    clone: (createId) => clone(state, createId),
+
+    moveCursor(id) {
+      if (!projectActive().some((n) => n.id === id)) {
         throw new Error("Conversation cursor must stay in the active projection");
       }
-      return commit({ ...state, activeCursorId: nodeId });
+
+      state.activeCursorId = id;
     },
 
-    node: (nodeId) => {
-      const node = findNode(nodeId);
-      if (!node) throw new Error(`Missing conversation node ${nodeId}`);
-      return node;
+    insert(input) {
+      insert(input, state.activeCursorId ? nodes[state.activeCursorId] : undefined);
     },
 
-    findNode,
+    insertReply(input, userId) {
+      this.moveCursor(userId);
 
-    insert: (input) => {
-      const index = getValidatedIndex();
-      if (index.nodesById.has(input.id)) {
-        throw new Error(`Duplicate conversation node id: ${input.id}`);
+      const user = nodes[userId];
+      const children = index().childrenByParentId.get(userId) ?? [];
+      const reply = insert(input, user);
+
+      for (const child of children) {
+        if (child.outlineLevel > user.outlineLevel) {
+          child.parentId = reply.id;
+        }
       }
 
-      const anchor = state.activeCursorId ? index.nodesById.get(state.activeCursorId)! : undefined;
-      const node = prepareNodeForInsertion(input, anchor);
-
-      return commit(insert(state, index, node, anchor));
+      reply.activeBranchRootId = user.activeBranchRootId;
+      user.activeBranchRootId = undefined;
     },
 
-    insertProjected: (input, previousId) => {
-      const index = getValidatedIndex();
-      if (index.nodesById.has(input.id)) {
-        throw new Error(`Duplicate conversation node id: ${input.id}`);
+    insertProjected(input, previousId) {
+      const { parent, branch } = projectedInsertionPosition(state, index(), previousId);
+      const inserted = insert(input, parent);
+
+      if (branch && parent) {
+        parent.activeBranchRootId = undefined;
+        inserted.activeBranchRootId = branch.id;
+        branch.parentId = inserted.id;
       }
-
-      return commit(insertProjected(state, index, input, previousId));
     },
 
-    swap: (firstId, secondId) => {
-      const index = getValidatedIndex();
-      const first = index.nodesById.get(firstId);
-      const second = index.nodesById.get(secondId);
-      if (!first || !second) throw new Error("Cannot swap missing nodes");
+    swap(firstId, secondId) {
+      const first = nodes[firstId],
+        second = nodes[secondId];
+
+      if (!first || !second) {
+        throw new Error("Cannot swap missing nodes");
+      }
 
       if (first.outlineLevel !== second.outlineLevel) {
         throw new Error("Only nodes at the same outline level can be swapped");
       }
 
-      const chain = getSameLevelChain(index, first);
-      const firstIndex = chain.findIndex((node) => node.id === first.id);
-      const secondIndex = chain.findIndex((node) => node.id === second.id);
-      if (secondIndex < 0) {
+      const chain = getSameLevelChain(state, index(), first);
+
+      const a = chain.indexOf(first),
+        b = chain.indexOf(second);
+
+      if (b < 0) {
         throw new Error("Only nodes in the same outline chain can be swapped");
       }
 
-      return commit(swap(state, index, chain, firstIndex, secondIndex));
-    },
+      const root = chain[0],
+        parentId = root.parentId;
 
-    clone: (...args) => {
-      const { graph: cloned, ids } = clone(state, ...args);
-      return { conversation: commit(cloned), ids };
+      [chain[a], chain[b]] = [chain[b], chain[a]];
+
+      chain.forEach((node, index) => {
+        node.parentId = index === 0 ? parentId : chain[index - 1].id;
+      });
+
+      if (state.rootNodeId === root.id) {
+        state.rootNodeId = chain[0].id;
+      }
+
+      if (parentId && nodes[parentId].activeBranchRootId === root.id) {
+        nodes[parentId].activeBranchRootId = chain[0].id;
+      }
     },
   };
 }
-
-export const Graph = Object.assign(bindGraph, {
-  createMemory,
-});

@@ -15,25 +15,26 @@ import { Select } from "../ui-lib";
 import styles from "./global-memory-modal.module.scss";
 
 export function GlobalMemoryModal({ sessionId }: { sessionId: string }) {
-  const chatStore = useChatStore();
-  const session = chatStore.sessions.find((item) => item.id === sessionId)!;
-  const [enabled, setEnabled] = useState(session.globalMemory.enabled);
-  const [prompt, setPrompt] = useState(session.globalMemory.prompt);
-  const [content, setContent] = useState(session.globalMemory.content);
+  const memory = useChatStore((state) => state.sessions[sessionId].globalMemory);
+  const [enabled, setEnabled] = useState(memory.enabled);
+  const [prompt, setPrompt] = useState(memory.prompt);
+  const [content, setContent] = useState(memory.content);
   const [updating, setUpdating] = useState(false);
   const [updateModel, setUpdateModel] = useState("@");
   const availableModels = useAllModels().filter((model) => model.available);
 
   const save = () => {
-    chatStore.editGlobalMemory(session.id, { enabled, prompt, content });
+    useChatStore.getState().editGlobalMemory(sessionId, { enabled, prompt, content });
   };
   const update = async () => {
     save();
     setUpdating(true);
+
     try {
       const [model, providerName] = getModelProvider(updateModel);
-      await chatStore.updateGlobalMemory(
-        session.id,
+
+      await useChatStore.getState().updateGlobalMemory(
+        sessionId,
         prompt,
         updateModel === "@"
           ? undefined
@@ -45,8 +46,12 @@ export function GlobalMemoryModal({ sessionId }: { sessionId: string }) {
                   : ServiceProvider.OpenAI,
             },
       );
-      const updated = useChatStore.getState().sessions.find((item) => item.id === sessionId);
-      if (updated) setContent(updated.globalMemory.content);
+
+      const updated = useChatStore.getState().sessions[sessionId];
+
+      if (updated) {
+        setContent(updated.globalMemory.content);
+      }
     } catch (error) {
       toastManager.add({ title: error instanceof Error ? error.message : String(error) });
     } finally {

@@ -21,17 +21,25 @@ import {
 } from "../constant";
 import Locale from "../locales";
 import { extractMcpJson, isMcpJson } from "../mcp/utils";
-import { deepClone } from "../utils/clone";
+import { produce } from "immer";
+import type {
+  ChatPersistedState,
+  ChatSession,
+  ChatSessionDraft,
+  ChatStat,
+  SessionUpdater,
+} from "./chat-types";
 
 import { Conversation } from "../utils/conversation";
+import { chatRunKey, useChatControllerStore } from "./chat-controller";
 import { ChatSessionEditor } from "./chat-session-editor";
 import { collectModelsWithDefaultModel, normalizePersistedModelConfig } from "../utils/model";
 import {
   restoreChatSession,
   serializeChatSession,
   serializeChatState,
-  type ChatSession,
-  type ChatStat,
+  restoreChatState,
+  type SerializedChatState,
 } from "./chat-serialization";
 import { CHAT_STORAGE_VERSION, createChatStorage } from "./chat-storage";
 import { createPersistStore } from "../utils/store";
@@ -52,10 +60,7 @@ interface MemoryModelOverride {
 }
 
 export type { ChatSession, ChatStat };
-export { restoreChatSession, serializeChatSession, serializeChatState };
-
-type ChatSessionMetadata = Omit<ChatSession, keyof Conversation.State | "id">;
-type ChatSessionDraft = ChatSessionMetadata & { conversation: Conversation.Api };
+export { restoreChatState, restoreChatSession, serializeChatSession, serializeChatState };
 
 export const DEFAULT_TOPIC = Locale.Store.DefaultTopic;
 export const BOT_HELLO: Conversation.Message = Conversation.createMessage({
@@ -67,7 +72,7 @@ function createEmptySession(): ChatSession {
   return {
     id: nanoid(),
     topic: DEFAULT_TOPIC,
-    messages: [],
+    conversation: { nodes: {} },
     pinnedInputs: [],
     globalMemory: Conversation.createMemory(),
     stat: {
@@ -80,33 +85,34 @@ function createEmptySession(): ChatSession {
   };
 }
 
-function migrateMessagesToConversationNodes(
-  messages: Conversation.SerializedMessage[],
-): Conversation.Node[] {
-  let parentId: string | undefined;
-  return messages.map((message) => {
-    const node = Conversation.createNode({
-      ...message,
-      parentId,
-      outlineLevel: 1,
-      activeBranchRootId: undefined,
-    });
-    parentId = node.id;
-    return node;
-  });
-}
-
 function migrateSessionToConversation(session: any) {
   const oldMessages = Array.isArray(session.messages) ? session.messages : [];
   const maskContext = Array.isArray(session.mask?.context) ? session.mask.context : [];
-  const nodes = migrateMessagesToConversationNodes(oldMessages);
+
+  for (const message of oldMessages) {
+    message.id ??= nanoid();
+  }
+
+  for (const message of maskContext) {
+    message.id ??= nanoid();
+  }
+
+  const nodes = oldMessages.map((message: Conversation.SerializedMessage, index: number) => ({
+    ...message,
+    parentId: oldMessages[index - 1]?.id,
+    outlineLevel: 1,
+    activeBranchRootId: undefined,
+  }));
+
   session.messages = nodes;
   session.rootNodeId = nodes[0]?.id;
   session.activeCursorId = nodes.at(-1)?.id;
-  session.pinnedInputs = maskContext.map(Conversation.deserializeMessage);
+  session.pinnedInputs = maskContext;
+
   const oldMemory = String(session.memoryPrompt ?? "").trim();
 
   session.globalMemory = Conversation.createMemory();
+
   Object.assign(session.globalMemory, {
     enabled: session.mask?.modelConfig?.sendMemory ?? true,
     content: oldMemory,
@@ -114,16 +120,20 @@ function migrateSessionToConversation(session: any) {
 
   session.mask.modelConfig.enableConversationSummaries =
     session.mask?.modelConfig?.sendMemory ?? true;
+
   session.mask.modelConfig.contextWindowTokens ??= 32_000;
   session.mask.modelConfig.memoryModel ??= "";
   session.mask.modelConfig.memoryProviderName ??= "";
   session.mask.modelConfig.titleModel ??= "";
   session.mask.modelConfig.titleProviderName ??= "";
   session.mask.modelConfig.recentRawNodeCount = session.mask.modelConfig.historyMessageCount ?? 4;
+
   session.mask.modelConfig.segmentTargetSourceTokens =
     session.mask.modelConfig.compressMessageLengthThreshold ?? 1000;
+
   session.mask.modelConfig.segmentMaxSourceNodes = 16;
   session.mask.modelConfig.checkpointTargetSegments = 4;
+
   session.mask.modelConfig.checkpointMergeTargetTokens = Math.max(
     1000,
     session.mask.modelConfig.segmentTargetSourceTokens,
@@ -132,11 +142,6 @@ function migrateSessionToConversation(session: any) {
   delete session.mask.modelConfig.historyMessageCount;
   delete session.mask.modelConfig.compressMessageLengthThreshold;
   delete session.mask.modelConfig.sendMemory;
-  delete session.memoryPrompt;
-  delete session.lastSummarizeIndex;
-  delete session.clearContextIndex;
-
-  Conversation(session).validate();
 }
 
 function getSummarizeModel(
@@ -147,17 +152,21 @@ function getSummarizeModel(
   if (currentModel.startsWith("gpt") || currentModel.startsWith("chatgpt")) {
     const configStore = useAppConfig.getState();
     const accessStore = useAccessStore.getState();
+
     const allModel = collectModelsWithDefaultModel(
       configStore.models,
       [configStore.customModels, accessStore.customModels].join(","),
       accessStore.defaultModel,
     );
+
     const summarizeModel = allModel.find((m) => m.name === SUMMARIZE_MODEL && m.available);
     const summarizeProvider = summarizeModel?.provider?.providerName;
+
     if (summarizeModel && summarizeProvider && isServiceProviderName(summarizeProvider)) {
       return [summarizeModel.name, summarizeProvider];
     }
   }
+
   if (currentModel.startsWith("gemini")) {
     return [GEMINI_SUMMARIZE_MODEL, ServiceProvider.Google];
   } else if (currentModel.startsWith("deepseek-")) {
@@ -167,102 +176,118 @@ function getSummarizeModel(
   return [currentModel, providerName];
 }
 
-function countMessages(msgs: Conversation.Message[]) {
+function countMessages(msgs: readonly Conversation.ReadonlyNode[]) {
   return msgs.reduce((pre, cur) => pre + estimateTokenLength(getMessageText(cur.content)), 0);
 }
 
-const DEFAULT_CHAT_STATE = {
-  sessions: [createEmptySession()],
-  currentSessionIndex: 0,
-  lastInput: "",
-};
+function singleSession(session: ChatSession) {
+  return {
+    sessions: { [session.id]: session },
+    sessionIds: [session.id],
+    currentSessionId: session.id,
+  };
+}
+
+const DEFAULT_CHAT_STATE = { ...singleSession(createEmptySession()), lastInput: "" };
 
 const chatStorage = createChatStorage();
 
 export const useChatStore = createPersistStore(
   DEFAULT_CHAT_STATE,
-  (set, _get) => {
-    function get() {
-      return {
-        ..._get(),
-        ...methods,
-      };
-    }
-
+  (set, get) => {
     let chatOrchestrator: ChatOrchestrator;
     let summaryMaintenance: SummaryMaintenance;
     const edits = new Map<string, { closed: Promise<void>; release(): void }>();
 
-    function commitSession(
-      sessionId: string,
-      updater: (session: ChatSession) => ChatSession | undefined,
-    ) {
-      set((state) => {
-        const index = state.sessions.findIndex((session) => session.id === sessionId);
-        if (index < 0) return state;
+    function prependSession(session: ChatSession) {
+      const { sessions, sessionIds } = get();
 
-        const current = state.sessions[index];
-        const next = updater(current);
-        if (!next || next === current) return state;
-
-        const sessions = state.sessions.slice();
-        sessions[index] = next;
-        return { sessions };
+      set({
+        sessions: { ...sessions, [session.id]: session },
+        sessionIds: [session.id, ...sessionIds],
+        currentSessionId: session.id,
       });
     }
 
     const methods = {
       beginSessionEdit(sessionId: string) {
-        if (edits.has(sessionId)) throw new Error("This session is already being edited");
-        const session = get().sessions.find((item) => item.id === sessionId);
-        if (!session) throw new Error("Chat session no longer exists");
+        if (edits.has(sessionId)) {
+          throw new Error("This session is already being edited");
+        }
+
+        const session = get().sessions[sessionId];
+
+        if (!session) {
+          throw new Error("Chat session no longer exists");
+        }
+
         let resolve!: () => void;
+
         const closed = new Promise<void>((done) => {
           resolve = done;
         });
+
         const lease = {
           closed,
+
           release() {
-            if (edits.get(sessionId) !== lease) return;
+            if (edits.get(sessionId) !== lease) {
+              return;
+            }
+
             edits.delete(sessionId);
             resolve();
           },
         };
+
         edits.set(sessionId, lease);
+
         return { editor: ChatSessionEditor.open(session), release: lease.release };
       },
 
       async withConversationStructure<T>(
         sessionId: string,
-        action: () => T | Promise<T>,
+        action: (session: ChatSession) => T | Promise<T>,
       ): Promise<T> {
         const edit = edits.get(sessionId);
+
         if (edit) {
           await edit.closed;
-          return get().withConversationStructure(sessionId, action);
+
+          return methods.withConversationStructure(sessionId, action);
         }
-        if (!get().sessions.some((session) => session.id === sessionId)) {
+
+        const session = get().sessions[sessionId];
+
+        if (!session) {
           throw new Error("Chat session no longer exists");
         }
-        return action();
+
+        return action(session);
       },
 
       forkSession() {
         // 获取当前会话
-        const currentSession = get().currentSession();
-        if (!currentSession) return;
+        const currentSession = methods.currentSession();
+
+        if (!currentSession) {
+          return;
+        }
 
         const newSession = createEmptySession();
 
         newSession.topic = currentSession.topic;
+
         // 克隆消息图并重建节点 ID
-        const { conversation } = Conversation(currentSession).clone(nanoid);
-        Object.assign(newSession, conversation.state);
+        newSession.conversation = Conversation(currentSession.conversation).clone(nanoid);
+
         newSession.pinnedInputs = currentSession.pinnedInputs.map((message) => ({
           ...message,
           id: nanoid(),
         }));
+
         newSession.globalMemory = { ...currentSession.globalMemory };
+
         // Summaries are derived from message IDs, so the fork rebuilds them.
         newSession.mask = {
           ...currentSession.mask,
@@ -271,49 +296,35 @@ export const useChatStore = createPersistStore(
           },
         };
 
-        set((state) => ({
-          currentSessionIndex: 0,
-          sessions: [newSession, ...state.sessions],
-        }));
+        prependSession(newSession);
       },
 
       clearSessions() {
-        set(() => ({
-          sessions: [createEmptySession()],
-          currentSessionIndex: 0,
-        }));
-        for (const edit of edits.values()) edit.release();
+        set(singleSession(createEmptySession()));
+
+        for (const edit of edits.values()) {
+          edit.release();
+        }
       },
 
-      selectSession(index: number) {
-        set({
-          currentSessionIndex: index,
-        });
+      selectSession(sessionId: string) {
+        const { currentSessionId, sessions } = get();
+
+        if (sessionId !== currentSessionId && sessions[sessionId]) {
+          set({ currentSessionId: sessionId });
+        }
       },
 
       moveSession(from: number, to: number) {
-        set((state) => {
-          const { sessions, currentSessionIndex: oldIndex } = state;
+        if (from === to) {
+          return;
+        }
 
-          // move the session
-          const newSessions = [...sessions];
-          const session = newSessions[from];
-          newSessions.splice(from, 1);
-          newSessions.splice(to, 0, session);
+        const sessionIds = get().sessionIds.slice();
+        const [id] = sessionIds.splice(from, 1);
 
-          // modify current session id
-          let newIndex = oldIndex === from ? to : oldIndex;
-          if (oldIndex > from && oldIndex <= to) {
-            newIndex -= 1;
-          } else if (oldIndex < from && oldIndex >= to) {
-            newIndex += 1;
-          }
-
-          return {
-            currentSessionIndex: newIndex,
-            sessions: newSessions,
-          };
-        });
+        sessionIds.splice(to, 0, id);
+        set({ sessionIds });
       },
 
       newSession(mask?: Mask) {
@@ -330,60 +341,96 @@ export const useChatStore = createPersistStore(
               ...mask.modelConfig,
             },
           };
+
           session.topic = mask.name;
           session.pinnedInputs = mask.context.map(Conversation.deserializeMessage);
         }
 
-        set((state) => ({
-          currentSessionIndex: 0,
-          sessions: [session].concat(state.sessions),
-        }));
+        prependSession(session);
       },
 
       nextSession(delta: number) {
-        const n = get().sessions.length;
-        const limit = (x: number) => (x + n) % n;
-        const i = get().currentSessionIndex;
-        get().selectSession(limit(i + delta));
+        const { sessionIds, currentSessionId } = get();
+        const n = sessionIds.length;
+
+        if (n) {
+          methods.selectSession(sessionIds[(sessionIds.indexOf(currentSessionId) + n + delta) % n]);
+        }
       },
 
       deleteSession(sessionId: string) {
-        const sessions = get().sessions.slice();
-        const index = sessions.findIndex((session) => session.id === sessionId);
-        // Sync may remove the target while confirmation is pending.
-        if (index === -1) return;
+        const { sessions, sessionIds, currentSessionId } = get();
+        const index = sessionIds.indexOf(sessionId);
 
-        const deletedSession = sessions[index];
-        const deletingLastSession = sessions.length === 1;
-        sessions.splice(index, 1);
-
-        const currentIndex = get().currentSessionIndex;
-        let nextIndex = Math.min(currentIndex - Number(index < currentIndex), sessions.length - 1);
-
-        if (deletingLastSession) {
-          nextIndex = 0;
-          sessions.push(createEmptySession());
+        if (index === -1) {
+          return;
         }
 
-        // for undo delete action
-        const restoreState = {
-          currentSessionIndex: get().currentSessionIndex,
-          sessions: get().sessions.slice(),
-        };
+        const remainingIds = sessionIds.toSpliced(index, 1);
+        const { [sessionId]: deleted, ...remaining } = sessions;
 
-        set(() => ({
-          currentSessionIndex: nextIndex,
-          sessions,
-        }));
-        edits.get(deletedSession.id)?.release();
+        let replacement: ChatSession | undefined;
+
+        if (remainingIds.length === 0) {
+          replacement = createEmptySession();
+
+          set(singleSession(replacement));
+        } else {
+          let nextSessionId = currentSessionId;
+
+          if (sessionId === currentSessionId) {
+            nextSessionId = remainingIds[index] ?? remainingIds[index - 1];
+          }
+
+          set({
+            sessions: remaining,
+            sessionIds: remainingIds,
+            currentSessionId: nextSessionId,
+          });
+        }
+
+        edits.get(sessionId)?.release();
 
         const toastId = toastManager.add({
           title: Locale.Home.DeleteToast,
           actionProps: {
             children: Locale.Home.Revert,
+
             onClick() {
               toastManager.close(toastId);
-              set(() => restoreState);
+
+              const latest = get();
+
+              if (latest.sessions[sessionId]) {
+                return;
+              }
+
+              // A reply may have settled while its session was absent. Restore only live handles as streaming.
+              const runs = useChatControllerStore.getState().runs;
+
+              const session = produce(deleted, (draft) => {
+                for (const node of Object.values(draft.conversation.nodes)) {
+                  if (node.streaming && !runs.has(chatRunKey(sessionId, node.id))) {
+                    node.streaming = false;
+                  }
+                }
+              });
+
+              const restored = { ...latest.sessions, [sessionId]: session };
+              let order = latest.sessionIds.slice();
+
+              if (replacement && latest.sessions[replacement.id] === replacement) {
+                delete restored[replacement.id];
+                order = order.filter((id) => id !== replacement.id);
+              }
+
+              order.splice(index, 0, sessionId);
+
+              set({
+                sessions: restored,
+                sessionIds: order,
+                currentSessionId: restored[currentSessionId] ? currentSessionId : sessionId,
+              });
             },
           },
           timeout: 5000,
@@ -391,23 +438,15 @@ export const useChatStore = createPersistStore(
       },
 
       currentSession() {
-        let index = get().currentSessionIndex;
-        const sessions = get().sessions;
+        const { sessions, currentSessionId } = get();
 
-        if (index < 0 || index >= sessions.length) {
-          index = Math.min(sessions.length - 1, Math.max(0, index));
-          set(() => ({ currentSessionIndex: index }));
-        }
-
-        const session = sessions[index];
-
-        return session;
+        return sessions[currentSessionId];
       },
 
       onUserInput(content: string, attachImages?: string[], isMcpResponse?: boolean) {
         return chatOrchestrator.start({
           kind: "input",
-          sessionId: get().currentSession().id,
+          sessionId: methods.currentSession().id,
           content,
           attachImages,
           isMcpResponse,
@@ -436,10 +475,11 @@ export const useChatStore = createPersistStore(
               );
 
         // remove error messages if any
-        const messages = Conversation(session).projectToCursor();
+        const messages = Conversation(session.conversation).projectToCursor();
 
         // should summarize topic after chating more than 50 words
         const SUMMARIZE_MIN_LEN = 50;
+
         if (
           (config.enableAutoGenerateTitle &&
             session.topic === DEFAULT_TOPIC &&
@@ -447,15 +487,15 @@ export const useChatStore = createPersistStore(
           refreshTitle
         ) {
           const startIndex = Math.max(0, messages.length - modelConfig.recentRawNodeCount);
-          const topicMessages: Conversation.Message[] = [
-            ...messages.slice(
-              startIndex < messages.length ? startIndex : messages.length - 1,
-              messages.length,
-            ),
-            Conversation.createMessage({
-              role: "user",
-              content: Locale.Store.Prompt.Topic,
-            }),
+
+          const topicMessages: Conversation.MessageInput[] = [
+            ...messages
+              .slice(
+                startIndex < messages.length ? startIndex : messages.length - 1,
+                messages.length,
+              )
+              .map((node) => session.conversation.nodes[node.id]),
+            { role: "user", content: Locale.Store.Prompt.Topic },
           ];
 
           const message = await requestText(new ClientApi(titleProviderName), topicMessages, {
@@ -472,13 +512,18 @@ export const useChatStore = createPersistStore(
       generateSessionTitle(targetSession: ChatSession, refreshTitle: boolean = false) {
         const topicAtRequest = targetSession.topic;
 
-        void get()
+        void methods
           .requestSessionTitle(targetSession, refreshTitle)
           .then((topic) => {
-            if (topic === undefined) return;
+            if (topic === undefined) {
+              return;
+            }
 
-            get().updateSession(targetSession.id, (draft) => {
-              if (draft.topic !== topicAtRequest) return false;
+            methods.updateSession(targetSession.id, (draft) => {
+              if (draft.topic !== topicAtRequest) {
+                return;
+              }
+
               draft.topic = topic;
             });
           })
@@ -504,7 +549,7 @@ export const useChatStore = createPersistStore(
         nodeId: string,
         force: boolean,
         onlyKind: Conversation.SummaryKind | undefined,
-        readConversation: () => Conversation.Api | undefined,
+        readConversation: () => Conversation.Reader | undefined,
         receive: (
           nodeId: string,
           kind: Conversation.SummaryKind,
@@ -524,10 +569,8 @@ export const useChatStore = createPersistStore(
       },
 
       deleteNodeSummary(sessionId: string, nodeId: string, kind: Conversation.SummaryKind) {
-        get().updateSession(sessionId, (draft) => {
-          const next = draft.conversation.summaries.findNode(nodeId)?.remove(kind);
-          if (!next) return false;
-          draft.conversation = next;
+        methods.updateSession(sessionId, (draft) => {
+          draft.conversation.summaries.findNode(nodeId)?.remove(kind);
         });
       },
 
@@ -535,7 +578,7 @@ export const useChatStore = createPersistStore(
         sessionId: string,
         update: Partial<Pick<Conversation.GlobalMemory, "enabled" | "prompt" | "content">>,
       ) {
-        get().updateSession(sessionId, (draft) => {
+        methods.updateSession(sessionId, (draft) => {
           Object.assign(draft.globalMemory, update);
           draft.globalMemory.revision += 1;
         });
@@ -547,23 +590,36 @@ export const useChatStore = createPersistStore(
         modelOverride?: MemoryModelOverride,
       ) {
         const previous = globalMemoryJobs.get(sessionId) ?? Promise.resolve();
+
         const execution = previous
           .catch(() => undefined)
           .then(async () => {
-            const session = get().sessions.find((item) => item.id === sessionId);
-            if (!session || !session.globalMemory.enabled) return;
-            const memoryInstruction = (prompt ?? session.globalMemory.prompt).trim();
-            if (!memoryInstruction) return;
+            const session = get().sessions[sessionId];
 
-            const projection = Conversation(session).projectToCursor();
+            if (!session || !session.globalMemory.enabled) {
+              return;
+            }
+
+            const memoryInstruction = (prompt ?? session.globalMemory.prompt).trim();
+
+            if (!memoryInstruction) {
+              return;
+            }
+
+            const projection = Conversation(session.conversation).projectToCursor();
+
             const assistant = projection
               .slice()
               .reverse()
               .find((node) => node.role === "assistant" && !node.streaming && !node.isError);
+
             const user = assistant?.parentId
-              ? session.messages.find((node) => node.id === assistant.parentId)
+              ? session.conversation.nodes[assistant.parentId]
               : undefined;
-            if (!assistant || !user || user.role !== "user") return;
+
+            if (!assistant || !user || user.role !== "user") {
+              return;
+            }
 
             const revision = session.globalMemory.revision;
             const modelConfig = session.mask.modelConfig;
@@ -587,38 +643,42 @@ export const useChatStore = createPersistStore(
               );
             }
 
-            const messages: Conversation.Message[] = [
-              Conversation.createMessage({
-                role: "system",
-                content: memoryInstruction,
-                date: "",
-              }),
-              Conversation.createMessage({
-                role: "system",
-                content: session.globalMemory.content,
-                date: "",
-              }),
+            const messages: Conversation.MessageInput[] = [
+              { role: "system", content: memoryInstruction },
+              { role: "system", content: session.globalMemory.content },
               user,
-              assistant,
+              session.conversation.nodes[assistant.id],
             ];
+
             const content = await requestText(new ClientApi(providerName), messages, {
               ...modelConfig,
               model,
             });
+
             if (!content) {
               throw new Error(
                 `Global memory request returned empty content (${providerName}/${model})`,
               );
             }
-            const current = get().sessions.find((item) => item.id === sessionId);
-            if (!current || current.globalMemory.revision !== revision) return;
-            get().updateSession(sessionId, (draft) => {
-              if (draft.globalMemory.revision !== revision) return false;
+
+            const current = get().sessions[sessionId];
+
+            if (!current || current.globalMemory.revision !== revision) {
+              return;
+            }
+
+            methods.updateSession(sessionId, (draft) => {
+              if (draft.globalMemory.revision !== revision) {
+                return;
+              }
+
               draft.globalMemory.content = content;
               draft.globalMemory.revision += 1;
             });
           });
+
         globalMemoryJobs.set(sessionId, execution);
+
         return execution.finally(() => {
           if (globalMemoryJobs.get(sessionId) === execution) {
             globalMemoryJobs.delete(sessionId);
@@ -627,140 +687,143 @@ export const useChatStore = createPersistStore(
       },
 
       deleteMessage(sessionId: string, messageId: string) {
-        return get().withConversationStructure(sessionId, () => {
-          get().updateSession(sessionId, (draft) => {
-            const next = draft.conversation.findNode(messageId)?.remove();
-            if (!next) return false;
-            draft.conversation = next;
+        return methods.withConversationStructure(sessionId, () => {
+          methods.updateSession(sessionId, (draft) => {
+            draft.conversation.findNode(messageId)?.remove();
           });
         });
       },
 
       async retryMessage(sessionId: string, messageId: string) {
-        const session = get().sessions.find((item) => item.id === sessionId);
-        if (!session || get().currentSession().id !== sessionId) return false;
+        const session = get().sessions[sessionId];
+
+        if (!session || methods.currentSession().id !== sessionId) {
+          return false;
+        }
+
         await chatOrchestrator.start({
           kind: "retry",
           sessionId,
           sourceNodeId: messageId,
         });
+
         return true;
       },
 
       setNextOutlineDelta(sessionId: string, delta?: -1 | 1) {
-        return get().withConversationStructure(sessionId, () => {
-          const session = get().sessions.find((item) => item.id === sessionId);
-          if (!session) return;
-          const cursor = session.messages.find((item) => item.id === session.activeCursorId);
-          if (!cursor || (delta === -1 && cursor.outlineLevel <= 1)) return;
-          get().updateSession(sessionId, (draft) => {
+        return methods.withConversationStructure(sessionId, (session) => {
+          const cursor = Conversation(session.conversation).cursor?.value;
+
+          if (!cursor || (delta === -1 && cursor.outlineLevel <= 1)) {
+            return;
+          }
+
+          methods.updateSession(sessionId, (draft) => {
             draft.pendingOutlineDelta = draft.pendingOutlineDelta === delta ? undefined : delta;
           });
         });
       },
 
       continueFromNode(sessionId: string, nodeId: string) {
-        return get().withConversationStructure(sessionId, () => {
-          const session = get().sessions.find((item) => item.id === sessionId);
-          if (!session) return;
-          const activeIds = new Set(
-            Conversation(session)
+        return methods.withConversationStructure(sessionId, (session) => {
+          if (
+            !Conversation(session.conversation)
               .projectActive()
-              .map((node) => node.id),
-          );
-          if (!activeIds.has(nodeId)) return;
-          get().updateSession(sessionId, (draft) => {
-            draft.conversation = draft.conversation.moveCursor(nodeId);
+              .some((node) => node.id === nodeId)
+          ) {
+            return;
+          }
+
+          methods.updateSession(sessionId, (draft) => {
+            draft.conversation.moveCursor(nodeId);
           });
         });
       },
 
       selectConversationBranch(sessionId: string, parentId: string, branchRootId?: string) {
-        return get().withConversationStructure(sessionId, () => {
-          const session = get().sessions.find((item) => item.id === sessionId);
-          if (!session) return;
-          get().updateSession(sessionId, (draft) => {
-            draft.conversation = draft.conversation.node(parentId).setBranch(branchRootId);
+        return methods.withConversationStructure(sessionId, () => {
+          methods.updateSession(sessionId, (draft) => {
+            draft.conversation.node(parentId).setBranch(branchRootId);
           });
         });
       },
 
       startConversationBranch(sessionId: string, parentId: string) {
-        return get().withConversationStructure(sessionId, () => {
-          const session = get().sessions.find((item) => item.id === sessionId);
-          if (!session) return;
-          const activeIds = new Set(
-            Conversation(session)
+        return methods.withConversationStructure(sessionId, (session) => {
+          if (
+            !Conversation(session.conversation)
               .projectActive()
-              .map((node) => node.id),
-          );
-          if (!activeIds.has(parentId)) return;
-          get().updateSession(sessionId, (draft) => {
+              .some((node) => node.id === parentId)
+          ) {
+            return;
+          }
+
+          methods.updateSession(sessionId, (draft) => {
             draft.pendingOutlineDelta = 1;
-            draft.conversation = draft.conversation.moveCursor(parentId);
+            draft.conversation.moveCursor(parentId);
           });
         });
       },
 
       insertMessageBetween(sessionId: string, message: Conversation.Node, previousId?: string) {
-        return get().withConversationStructure(sessionId, () => {
-          const session = get().sessions.find((item) => item.id === sessionId);
-          if (!session) return;
-          get().updateSession(sessionId, (draft) => {
-            draft.conversation = draft.conversation.insertProjected(message, previousId);
+        return methods.withConversationStructure(sessionId, () => {
+          methods.updateSession(sessionId, (draft) => {
+            draft.conversation.insertProjected(message, previousId);
           });
         });
       },
 
       swapMessages(sessionId: string, firstId: string, secondId: string) {
-        return get().withConversationStructure(sessionId, () => {
-          const session = get().sessions.find((item) => item.id === sessionId);
-          if (!session) return;
-          get().updateSession(sessionId, (draft) => {
-            draft.conversation = draft.conversation.swap(firstId, secondId);
+        return methods.withConversationStructure(sessionId, () => {
+          methods.updateSession(sessionId, (draft) => {
+            draft.conversation.swap(firstId, secondId);
           });
         });
       },
 
-      updateMessageContent(
+      updateSession(sessionId: string, updater: SessionUpdater) {
+        const { sessions } = get();
+        const current = sessions[sessionId];
+
+        if (!current) {
+          return;
+        }
+
+        const next = produce(current, (draft) => {
+          const { id: _id, conversation, ...fields } = draft;
+
+          const edit: ChatSessionDraft = {
+            ...fields,
+            conversation: Conversation.bind(conversation),
+          };
+
+          const result = updater(edit);
+
+          if (result) {
+            return result;
+          }
+
+          const { conversation: _editor, ...metadata } = edit;
+
+          Object.assign(draft, metadata);
+        });
+
+        if (next === current) {
+          return;
+        }
+
+        set({
+          sessions: { ...sessions, [sessionId]: next },
+        });
+      },
+
+      updateNode(
         sessionId: string,
-        messageId: string,
-        content: Conversation.Message["content"],
+        nodeId: string,
+        updater: (node: Conversation.NodeDraft) => void,
       ) {
-        get().updateSession(sessionId, (draft) => {
-          draft.conversation = draft.conversation.updateNodeData(messageId, (message) => {
-            message.content = content;
-          });
-        });
-      },
-
-      updateStat(message: Conversation.Message, sessionId: string) {
-        get().updateSession(sessionId, (draft) => {
-          draft.stat.charCount += message.content.length;
-          // TODO: should update chat count and word count
-        });
-      },
-
-      updateSession(sessionId: string, updater: (session: ChatSessionDraft) => void | false) {
-        commitSession(sessionId, (current) => {
-          const draft: ChatSessionDraft = {
-            topic: current.topic,
-            pendingOutlineDelta: current.pendingOutlineDelta,
-            pinnedInputs: deepClone(current.pinnedInputs),
-            globalMemory: { ...current.globalMemory },
-            stat: { ...current.stat },
-            lastUpdate: current.lastUpdate,
-            mask: deepClone(current.mask),
-            conversation: Conversation(current),
-          };
-          if (updater(draft) === false) return;
-          const { conversation, ...metadata } = draft;
-
-          return {
-            ...current,
-            ...metadata,
-            ...conversation.state,
-          };
+        methods.updateSession(sessionId, (session) => {
+          session.conversation.findNode(nodeId)?.update(updater);
         });
       },
 
@@ -770,6 +833,7 @@ export const useChatStore = createPersistStore(
         localStorage.clear();
         location.reload();
       },
+
       setLastInput(lastInput: string) {
         set({
           lastInput,
@@ -779,22 +843,30 @@ export const useChatStore = createPersistStore(
       /** check if the message contains MCP JSON and execute the MCP action */
       async checkMcpJson(message: Conversation.Message, sessionId?: string) {
         const mcpEnabled = await isMcpEnabled();
-        if (!mcpEnabled) return;
+
+        if (!mcpEnabled) {
+          return;
+        }
+
         const content = getMessageText(message.content);
+
         if (isMcpJson(content)) {
           try {
             const mcpRequest = extractMcpJson(content);
+
             if (mcpRequest) {
               console.debug("[MCP Request]", mcpRequest);
 
               executeMcpAction(mcpRequest.clientId, mcpRequest.mcp)
                 .then((result) => {
                   console.log("[MCP Response]", result);
+
                   const mcpResponse =
                     typeof result === "object" ? JSON.stringify(result) : String(result);
+
                   return chatOrchestrator.start({
                     kind: "input",
-                    sessionId: sessionId ?? get().currentSession().id,
+                    sessionId: sessionId ?? methods.currentSession().id,
                     content: `\`\`\`json:mcp-response:${mcpRequest.clientId}\n${mcpResponse}\n\`\`\``,
                     attachImages: [],
                     isMcpResponse: true,
@@ -816,54 +888,64 @@ export const useChatStore = createPersistStore(
 
     summaryMaintenance = createSummaryMaintenance({
       getSession(sessionId) {
-        return get().sessions.find((session) => session.id === sessionId);
+        return get().sessions[sessionId];
       },
+
       updateConversation(sessionId, updater) {
-        get().updateSession(sessionId, (draft) => {
-          const next = updater(draft.conversation);
-          if (!next) return false;
-          draft.conversation = next;
+        methods.updateSession(sessionId, (draft) => {
+          updater(draft.conversation);
         });
       },
+
       createClient: (providerName) => new ClientApi(providerName),
       resolveDefaultModel: getSummarizeModel,
       summaryPrompt: Locale.Store.Prompt.Summarize,
     });
 
     chatOrchestrator = createChatOrchestrator({
-      withStructure(sessionId, action) {
-        return get().withConversationStructure(sessionId, action);
-      },
+      withStructure: methods.withConversationStructure,
+
       getSession(sessionId) {
-        return get().sessions.find((session) => session.id === sessionId);
+        return get().sessions[sessionId];
       },
-      updateSession(sessionId, updater) {
-        get().updateSession(sessionId, updater);
-      },
+
+      updateSession: methods.updateSession,
+      updateNode: methods.updateNode,
       createClient: (providerName) => new ClientApi(providerName),
+
       resolveTools(pluginIds) {
-        if (pluginIds.length === 0) return undefined;
+        if (pluginIds.length === 0) {
+          return undefined;
+        }
+
         return usePluginStore.getState().getAsTools(pluginIds);
       },
+
       completionEffects: {
         dispatch(event) {
-          const session = get().sessions.find((item) => item.id === event.sessionId);
-          const message = session?.messages.find((item) => item.id === event.assistantNodeId);
-          if (!session || !message) return;
+          const session = get().sessions[event.sessionId];
+          const message = session?.conversation.nodes[event.assistantNodeId];
 
-          get().updateSession(session.id, (draft) => {
+          if (!session || !message) {
+            return;
+          }
+
+          methods.updateSession(session.id, (draft) => {
             draft.lastUpdate = Date.now();
+            draft.stat.charCount += message.content.length;
           });
-          get().updateStat(message, session.id);
-          get().checkMcpJson(message, session.id);
-          get().generateSessionTitle(session);
+
+          methods.checkMcpJson(message, session.id);
+          methods.generateSessionTitle(session);
+
           if (session.mask.modelConfig.enableConversationSummaries) {
-            void get()
+            void methods
               .generateNodeSummary(session.id, message.id)
               .catch((error) => console.error("[Node Summary]", error));
           }
+
           if (session.globalMemory.enabled) {
-            void get()
+            void methods
               .updateGlobalMemory(session.id)
               .catch((error) => console.error("[Global Memory]", error));
           }
@@ -877,24 +959,27 @@ export const useChatStore = createPersistStore(
     name: StoreKey.Chat,
     version: CHAT_STORAGE_VERSION,
     storage: chatStorage,
-    partialize: ({ sessions, currentSessionIndex, lastInput, lastUpdateTime }) => ({
+    partialize: ({ sessions, sessionIds, currentSessionId, lastInput, lastUpdateTime }) => ({
       sessions,
-      currentSessionIndex,
+      currentSessionId,
+      sessionIds,
       lastInput,
       lastUpdateTime,
     }),
 
     migrate(persistedState, version) {
       const state = persistedState as any;
-      const newState = JSON.parse(JSON.stringify(state)) as typeof DEFAULT_CHAT_STATE;
+      const newState = JSON.parse(JSON.stringify(state)) as SerializedChatState;
 
       if (version < 2) {
         newState.sessions = [];
 
         const oldSessions = state.sessions;
+
         for (const oldSession of oldSessions) {
-          const newSession = createEmptySession();
+          const newSession = serializeChatSession(createEmptySession());
           const legacyModelConfig = newSession.mask.modelConfig as any;
+
           newSession.topic = oldSession.topic;
           newSession.messages = [...oldSession.messages];
           legacyModelConfig.sendMemory = true;
@@ -923,6 +1008,7 @@ export const useChatStore = createPersistStore(
             // Because users may have changed this configuration,
             // the user's current configuration is used instead of the default.
             const config = useAppConfig.getState();
+
             session.mask.modelConfig.enableInjectSystemPrompts =
               config.modelConfig.enableInjectSystemPrompts;
           }
@@ -944,11 +1030,14 @@ export const useChatStore = createPersistStore(
         });
       }
 
-      return {
-        ...newState,
-        sessions: newState.sessions.map(restoreChatSession),
-        lastUpdateTime: state.lastUpdateTime ?? 0,
-      };
+      if (version < 4.2) {
+        newState.lastUpdateTime ??= 0;
+        newState.lastInput ??= "";
+
+        return restoreChatState(newState);
+      }
+
+      return newState as unknown as ChatPersistedState;
     },
   },
 );

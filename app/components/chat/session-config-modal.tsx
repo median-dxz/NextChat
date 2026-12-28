@@ -10,8 +10,9 @@ import { IconButton } from "../button";
 import { ContextPrompts, MaskConfig } from "../mask";
 
 export function SessionConfigModal({ sessionId }: { sessionId: string }) {
-  const chatStore = useChatStore();
-  const session = chatStore.sessions.find((item) => item.id === sessionId)!;
+  const mask = useChatStore((state) => state.sessions[sessionId].mask);
+  const pinnedInputs = useChatStore((state) => state.sessions[sessionId].pinnedInputs);
+  const updateSession = useChatStore((state) => state.updateSession);
   const maskStore = useMaskStore();
   const navigate = useNavigate();
 
@@ -25,10 +26,11 @@ export function SessionConfigModal({ sessionId }: { sessionId: string }) {
           text={Locale.Chat.Config.SaveAs}
           onClick={() => {
             navigate(Path.Masks);
+
             setTimeout(() => {
               maskStore.create({
-                ...session.mask,
-                context: session.pinnedInputs.map(Conversation.serializeMessage),
+                ...mask,
+                context: pinnedInputs.map(Conversation.serializeMessage),
               });
             }, 500);
           }}
@@ -36,24 +38,22 @@ export function SessionConfigModal({ sessionId }: { sessionId: string }) {
       ]}
     >
       <MaskConfig
-        mask={session.mask}
+        mask={mask}
         contextTitle={Locale.Context.PinnedTitle}
         contextEditor={
           <ContextPrompts
-            context={session.pinnedInputs}
+            context={pinnedInputs}
             createPrompt={Conversation.createMessage}
             updateContext={(updater) =>
-              chatStore.updateSession(session.id, (draft) => {
+              updateSession(sessionId, (draft) => {
                 updater(draft.pinnedInputs);
               })
             }
           />
         }
         updateMask={(updater) => {
-          const mask = { ...session.mask };
-          updater(mask);
-          chatStore.updateSession(session.id, (draft) => {
-            draft.mask = mask;
+          updateSession(sessionId, (draft) => {
+            updater(draft.mask);
           });
         }}
         shouldSyncFromGlobal

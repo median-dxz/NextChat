@@ -5,7 +5,9 @@ import {
 } from "../context-budget";
 import { planNodeConversationContext, type ContextRepresentation } from "./context-planning";
 import type { MessageInput, Node } from "./node";
-import type { Workspace } from "./workspace";
+import type { Queries } from "./graph";
+import { Analysis } from "./analysis";
+import { toMessageInput } from "./node";
 
 const CONTEXT_FRONTIER_LIMIT = 512; // 搜索状态空间上限，防止状态爆炸
 const CONTEXT_TOKEN_BUCKET_SIZE = 128; // 状态聚类分桶大小，用于降维近似
@@ -24,24 +26,27 @@ export interface ContextAssembly {
   effectiveMaxOutputTokens: number; // 当前装配下模型还能安全生成的最大 Token 上限
 }
 
-function messageInput(message: MessageInput): MessageInput {
-  // 只提纯协议层所需的角色与内容，剥离运行时元数据
-  return { role: message.role, content: message.content };
-}
-
 function nonNegativeInteger(value: number) {
   // 确保传入规划算法的预算或节点计数必须是 >= 0 的有限整数
   return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
-function availableNodes(workspace: Workspace, projection: Node[]) {
+function availableNodes(queries: Queries, projection: Node[]) {
   // 定义节点可用的基础条件：存在、无错误、非流式进行中
   const isAvailable = (node: Node | undefined) => Boolean(node && !node.isError && !node.streaming);
+
   return projection.filter((node) => {
-    if (!isAvailable(node)) return false;
+    if (!isAvailable(node)) {
+      return false;
+    }
+
     // 如果是 assistant 节点且有父节点，需递归校验父 user 节点是否有效，防止孤立回复引起歧义
-    if (node.role !== "assistant" || !node.parentId) return true;
-    const parent = workspace.index.nodesById.get(node.parentId);
+    if (node.role !== "assistant" || !node.parentId) {
+      return true;
+    }
+
+    const parent = queries.state.nodes[node.parentId];
+
     return parent?.role !== "user" || isAvailable(parent);
   });
 }
@@ -53,12 +58,10 @@ function toHistoryMessages(representations: ContextRepresentation[]): MessageInp
         if (representation.kind === "raw") {
           return {
             order: representation.order,
-            message: {
-              role: representation.node.role,
-              content: representation.node.content,
-            } satisfies MessageInput,
+            message: toMessageInput(representation.node),
           };
         }
+
         // 摘要形态一律作为 assistant 角色注入模型上下文
         return {
           order: representation.order,
@@ -74,21 +77,21 @@ function toHistoryMessages(representations: ContextRepresentation[]): MessageInp
   );
 }
 
-export function Context(workspace: Workspace) {
+export function Context(queries: Queries) {
   return {
-    assemble(options: AssemblyOptions): ContextAssembly {
-      // 获取当前分支的完整线性投影
-      const projection = workspace.projectToCursor();
+    assemble(userNodeId: string, options: AssemblyOptions): ContextAssembly {
+      // 游标可能已移到助手占位节点。按本轮提问截取激活投影，避免把待生成的回复带入请求。
+      const projection = queries.projectTo(userNodeId);
       const currentNode = projection.at(-1);
 
-      // 校验游标必须停留在合法的用户输入节点上
+      // 末尾提问不会经过历史消息的过滤，必须单独校验它是有效的用户输入。
       if (
         !currentNode ||
         currentNode.role !== "user" ||
         currentNode.isError ||
         currentNode.streaming
       ) {
-        throw new Error("Conversation cursor must point to the current user input");
+        throw new Error("Context must end at a valid user input");
       }
 
       // 组装不可裁剪的刚性前缀：系统预设 + 全局记忆 + 置顶消息
@@ -96,10 +99,10 @@ export function Context(workspace: Workspace) {
         ...options.systemInputs,
         ...(options.globalMemoryInput ? [options.globalMemoryInput] : []),
         ...options.pinnedInputs,
-      ].map(messageInput);
+      ].map(toMessageInput);
 
       // 组装不可裁剪的刚性后缀：当前用户提问
-      const requiredSuffix = messageInput(currentNode);
+      const requiredSuffix = toMessageInput(currentNode);
 
       // 从上下文窗口中扣除安全留白与期望输出，计算输入总预算
       const inputBudget = getContextInputBudget(
@@ -112,16 +115,19 @@ export function Context(workspace: Workspace) {
         (sum, message) => sum + estimateRequestMessageTokens(message),
         0,
       );
+
       const suffixTokens = estimateRequestMessageTokens(requiredSuffix);
       const requiredTokens = prefixTokens + suffixTokens;
+
       if (requiredTokens > inputBudget) {
         throw new Error("System prompts and current input exceed the context window");
       }
 
       // 将历史记录（剔除末尾当前节点）及剩余预算送入规划算法
+      const history = availableNodes(queries, projection.slice(0, -1));
+
       const historyPlan = planNodeConversationContext({
-        workspace,
-        projection: availableNodes(workspace, projection.slice(0, -1)),
+        analysis: new Analysis(history, queries.draft),
         recentRawNodeCount: nonNegativeInteger(options.recentRawNodeCount),
         availableTokens: nonNegativeInteger(inputBudget - requiredTokens),
         includeSummaries: options.summaries === "enabled",
@@ -130,8 +136,8 @@ export function Context(workspace: Workspace) {
       });
 
       // 转换历史消息并完成最终拼接
-      const history = toHistoryMessages(historyPlan.representations);
-      const messages = [...requiredPrefix, ...history, requiredSuffix];
+      const historyMessages = toHistoryMessages(historyPlan.representations);
+      const messages = [...requiredPrefix, ...historyMessages, requiredSuffix];
 
       return {
         messages,

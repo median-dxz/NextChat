@@ -14,22 +14,25 @@ import { useChatStore } from "../store";
 import { useMobileScreen } from "../utils";
 import { useConfirm } from "./overlay-confirm";
 
-import { Mask } from "../store/mask";
 import { MaskAvatar } from "./mask";
 
 export function ChatItem(props: {
   onClick?: () => void;
   onDelete?: () => void;
-  title: string;
-  count: number;
-  time: string;
   selected: boolean;
   id: string;
   index: number;
   narrow?: boolean;
-  mask: Mask;
 }) {
+  const {
+    topic: title,
+    lastUpdate: time,
+    mask,
+    conversation,
+  } = useChatStore((state) => state.sessions[props.id]);
+  const count = Object.keys(conversation.nodes).length;
   const draggableRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (props.selected && draggableRef.current) {
       draggableRef.current?.scrollIntoView({
@@ -39,6 +42,7 @@ export function ChatItem(props: {
   }, [props.selected]);
 
   const { pathname: currentPath } = useLocation();
+
   return (
     <Draggable draggableId={`${props.id}`} index={props.index}>
       {(provided) => (
@@ -54,23 +58,23 @@ export function ChatItem(props: {
           }}
           {...provided.draggableProps}
           {...provided.dragHandleProps}
-          title={`${props.title}\n${Locale.ChatItem.ChatItemCount(props.count)}`}
+          title={`${title}\n${Locale.ChatItem.ChatItemCount(count)}`}
         >
           {props.narrow ? (
             <div className={styles["chat-item-narrow"]}>
               <div className={clsx(styles["chat-item-avatar"], "no-dark")}>
-                <MaskAvatar avatar={props.mask.avatar} model={props.mask.modelConfig.model} />
+                <MaskAvatar avatar={mask.avatar} model={mask.modelConfig.model} />
               </div>
-              <div className={styles["chat-item-narrow-count"]}>{props.count}</div>
+              <div className={styles["chat-item-narrow-count"]}>{count}</div>
             </div>
           ) : (
             <>
-              <div className={styles["chat-item-title"]}>{props.title}</div>
+              <div className={styles["chat-item-title"]}>{title}</div>
               <div className={styles["chat-item-info"]}>
                 <div className={styles["chat-item-count"]}>
-                  {Locale.ChatItem.ChatItemCount(props.count)}
+                  {Locale.ChatItem.ChatItemCount(count)}
                 </div>
-                <div className={styles["chat-item-date"]}>{props.time}</div>
+                <div className={styles["chat-item-date"]}>{new Date(time).toLocaleString()}</div>
               </div>
             </>
           )}
@@ -93,15 +97,16 @@ export function ChatItem(props: {
 }
 
 export function ChatList(props: { narrow?: boolean }) {
-  const [sessions, selectedIndex, selectSession, moveSession] = useChatStore(
+  const [sessionIds, selectedId, selectSession, moveSession, deleteSession] = useChatStore(
     useShallow((state) => [
-      state.sessions,
-      state.currentSessionIndex,
+      state.sessionIds,
+      state.currentSessionId,
       state.selectSession,
       state.moveSession,
+      state.deleteSession,
     ]),
   );
-  const chatStore = useChatStore();
+
   const confirm = useConfirm();
 
   const navigate = useNavigate();
@@ -109,6 +114,7 @@ export function ChatList(props: { narrow?: boolean }) {
 
   const onDragEnd: OnDragEndResponder = (result) => {
     const { destination, source } = result;
+
     if (!destination) {
       return;
     }
@@ -125,29 +131,28 @@ export function ChatList(props: { narrow?: boolean }) {
       <Droppable droppableId="chat-list">
         {(provided) => (
           <div className={styles["chat-list"]} ref={provided.innerRef} {...provided.droppableProps}>
-            {sessions.map((item, i) => (
+            {sessionIds.map((id, i) => (
               <ChatItem
-                title={item.topic}
-                time={new Date(item.lastUpdate).toLocaleString()}
-                count={item.messages.length}
-                key={item.id}
-                id={item.id}
+                key={id}
+                id={id}
                 index={i}
-                selected={i === selectedIndex}
+                selected={id === selectedId}
                 onClick={() => {
                   navigate(Path.Chat);
-                  selectSession(i);
+                  selectSession(id);
                 }}
                 onDelete={async () => {
                   if (props.narrow || isMobileScreen) {
                     const confirmed = await confirm(Locale.Home.DeleteChat);
-                    if (!confirmed) return;
+
+                    if (!confirmed) {
+                      return;
+                    }
                   }
 
-                  chatStore.deleteSession(item.id);
+                  deleteSession(id);
                 }}
                 narrow={props.narrow}
-                mask={item.mask}
               />
             ))}
             {provided.placeholder}

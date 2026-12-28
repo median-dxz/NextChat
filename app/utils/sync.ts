@@ -1,5 +1,5 @@
 import { useAccessStore, useAppConfig, useChatStore } from "../store";
-import { restoreChatSession, serializeChatState } from "../store/chat";
+import { restoreChatState, serializeChatState } from "../store/chat-serialization";
 import { useMaskStore } from "../store/mask";
 import { usePromptStore } from "../store/prompt";
 import { StoreKey } from "../constant";
@@ -9,6 +9,7 @@ import { merge } from "./merge";
 type NonFunctionKeys<T> = {
   [K in keyof T]: T[K] extends (...args: any[]) => any ? never : K;
 }[keyof T];
+
 type NonFunctionFields<T> = Pick<T, NonFunctionKeys<T>>;
 
 export function getNonFunctionFileds<T extends object>(obj: T) {
@@ -54,50 +55,55 @@ type StateMerger = {
 // we merge remote state to local state
 const MergeStates: StateMerger = {
   [StoreKey.Chat]: (localState, remoteState) => {
-    const sessions = [...localState.sessions];
-    const positions = new Map(sessions.map((session, index) => [session.id, index]));
-    const acceptCandidate = (candidate: (typeof sessions)[number], position?: number) => {
-      try {
-        Conversation(candidate).validate();
-        if (position === undefined) {
-          positions.set(candidate.id, sessions.push(candidate) - 1);
-        } else {
-          sessions[position] = candidate;
+    const sessions = { ...localState.sessions };
+    const sessionIds = localState.sessionIds.slice();
+
+    for (const id of remoteState.sessionIds) {
+      const remote = remoteState.sessions[id];
+
+      if (!remote.conversation.rootNodeId) {
+        continue;
+      }
+
+      const local = Object.hasOwn(sessions, id) ? sessions[id] : undefined;
+      let candidate = remote;
+
+      if (local) {
+        const { nodes } = local.conversation;
+        const incoming = remote.conversation.nodes;
+
+        if (Object.keys(incoming).every((key) => Object.hasOwn(nodes, key))) {
+          continue;
         }
+
+        // Keep the local version of every shared node, including active streams.
+        candidate = {
+          ...local,
+          conversation: { ...local.conversation, nodes: { ...incoming, ...nodes } },
+        };
+      }
+
+      try {
+        Conversation(candidate.conversation).validate();
       } catch (error) {
-        console.warn("[Sync] Ignored invalid conversation merge", {
-          sessionId: candidate.id,
-          error,
-        });
-      }
-    };
-
-    remoteState.sessions.forEach((remoteSession) => {
-      if (remoteSession.messages.length === 0) return;
-
-      const position = positions.get(remoteSession.id);
-      if (position === undefined) {
-        acceptCandidate(remoteSession);
-        return;
+        console.warn("[Sync] Ignored invalid conversation merge", { sessionId: id, error });
+        continue;
       }
 
-      const localSession = sessions[position];
-      const localMessageIds = new Set(localSession.messages.map((node) => node.id));
-      const missing = remoteSession.messages.filter((node) => !localMessageIds.has(node.id));
-      if (missing.length === 0) return;
+      if (!local) {
+        sessionIds.push(id);
+      }
 
-      const candidate = {
-        ...localSession,
-        messages: [...localSession.messages, ...missing],
-      };
-      acceptCandidate(candidate, position);
-    });
+      sessions[id] = candidate;
+    }
+
+    sessionIds.sort((a, b) => sessions[b].lastUpdate - sessions[a].lastUpdate);
 
     return {
       ...localState,
-      sessions: sessions.toSorted(
-        (a, b) => new Date(b.lastUpdate).getTime() - new Date(a.lastUpdate).getTime(),
-      ),
+      sessions,
+      sessionIds,
+      currentSessionId: localState.currentSessionId || sessionIds[0] || "",
     };
   },
   [StoreKey.Prompt]: (localState, remoteState) => {
@@ -105,6 +111,7 @@ const MergeStates: StateMerger = {
       ...remoteState.prompts,
       ...localState.prompts,
     };
+
     return localState;
   },
   [StoreKey.Mask]: (localState, remoteState) => {
@@ -112,6 +119,7 @@ const MergeStates: StateMerger = {
       ...remoteState.masks,
       ...localState.masks,
     };
+
     return localState;
   },
   [StoreKey.Config]: mergeWithUpdate<AppState[StoreKey.Config]>,
@@ -136,11 +144,11 @@ export function deserializeAppState(json: string): AppState {
   const data = JSON.parse(json) as Omit<AppState, StoreKey.Chat> & {
     [StoreKey.Chat]: ReturnType<typeof serializeChatState>;
   };
+
   return {
     ...data,
     [StoreKey.Chat]: {
-      ...data[StoreKey.Chat],
-      sessions: data[StoreKey.Chat].sessions.map(restoreChatSession),
+      ...restoreChatState(data[StoreKey.Chat]),
       _hasHydrated: useChatStore.getState()._hasHydrated,
     },
   };
@@ -149,6 +157,7 @@ export function deserializeAppState(json: string): AppState {
 export function setLocalAppState(appState: AppState) {
   (Object.keys(LocalStateSetters) as Array<keyof AppState>).forEach((key) => {
     const setter = LocalStateSetters[key] as (state: AppState[typeof key]) => void;
+
     setter(appState[key]);
   });
 }
@@ -158,6 +167,7 @@ export function mergeAppState(localState: AppState, remoteState: AppState) {
     const key = k as T;
     const localStoreState = localState[key];
     const remoteStoreState = remoteState[key];
+
     Object.assign(localState, {
       [key]: MergeStates[key](localStoreState, remoteStoreState),
     });
@@ -178,9 +188,11 @@ export function mergeWithUpdate<T extends { lastUpdateTime?: number }>(
 
   if (localUpdateTime < remoteUpdateTime) {
     merge(remoteState, localState);
+
     return { ...remoteState };
   } else {
     merge(localState, remoteState);
+
     return { ...localState };
   }
 }

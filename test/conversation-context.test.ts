@@ -14,6 +14,7 @@ const CURRENT_INPUT_CONTENT = "iiii";
 function budgetForHistoryTokens(availableTokens: number) {
   const requestedOutputTokens = 1;
   const currentInputTokens = estimateRequestMessageTokens({ content: CURRENT_INPUT_CONTENT });
+
   for (let contextWindowTokens = 1; contextWindowTokens <= 10_000; contextWindowTokens += 1) {
     if (
       getContextInputBudget(contextWindowTokens, requestedOutputTokens) - currentInputTokens ===
@@ -22,6 +23,7 @@ function budgetForHistoryTokens(availableTokens: number) {
       return { contextWindowTokens, requestedOutputTokens };
     }
   }
+
   throw new Error(`Cannot construct a history budget of ${availableTokens} tokens`);
 }
 
@@ -33,22 +35,48 @@ function assembleHistory(
     summaries: "enabled" | "disabled";
   },
 ) {
-  const conversation = Conversation(graph).insert(
-    Conversation.createNode({ role: "user", content: CURRENT_INPUT_CONTENT }),
+  const conversation = Conversation(
+    Conversation.mutate(graph, (t) =>
+      t.insert(Conversation.createNode({ role: "user", content: CURRENT_INPUT_CONTENT })),
+    ),
   );
-  const assembly = conversation.context.assemble({
+
+  const assembly = conversation.context.assemble(conversation.cursor!.value.id, {
     systemInputs: [],
     pinnedInputs: [],
     budget: budgetForHistoryTokens(options.availableTokens),
     recentRawNodeCount: options.recentRawNodeCount,
     summaries: options.summaries,
   });
+
   return assembly.messages.slice(0, -1);
 }
 
 describe("conversation context", () => {
+  test("assembles through the user input even when the cursor is on the reply", () => {
+    const graph = linearConversation([
+      { id: "u", role: "user", content: [{ type: "text", text: "old" }] },
+      { id: "next", role: "user", content: "new" },
+      { id: "bot", role: "assistant", streaming: true, content: "" },
+    ]);
+
+    const { messages } = Conversation(graph).context.assemble("next", {
+      systemInputs: [],
+      pinnedInputs: [],
+      budget: budgetForHistoryTokens(100),
+      recentRawNodeCount: 1,
+      summaries: "disabled",
+    });
+
+    expect(messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "old" }] },
+      { role: "user", content: "new" },
+    ]);
+  });
+
   test("keeps the newest global raw suffix within the available budget", () => {
     const root = conversationNode({ id: "1A", role: "user", content: "aaaa" });
+
     const branchUser = conversationNode({
       id: "2A",
       role: "user",
@@ -56,6 +84,7 @@ describe("conversation context", () => {
       parentId: root.id,
       outlineLevel: 2,
     });
+
     const branchAssistant = conversationNode({
       id: "2B",
       role: "assistant",
@@ -63,13 +92,16 @@ describe("conversation context", () => {
       parentId: branchUser.id,
       outlineLevel: 2,
     });
+
     root.activeBranchRootId = branchUser.id;
+
     const rootAssistant = conversationNode({
       id: "1B",
       role: "assistant",
       content: "dddd",
       parentId: root.id,
     });
+
     const graph = conversationState([root, branchUser, branchAssistant, rootAssistant], {
       activeCursorId: rootAssistant.id,
     });
@@ -95,11 +127,13 @@ describe("conversation context", () => {
       { id: "e", role: "user", content: "xxxx" },
       { id: "f", role: "assistant", content: "xxxx" },
     ]);
-    graph.messages[3].nodeSummaries = {
-      checkpoint: generatedSummary(graph.messages.slice(0, 4), "c"),
+
+    graph.nodes.d.nodeSummaries = {
+      checkpoint: generatedSummary(Conversation(graph).projectActive().slice(0, 4), "c"),
     };
-    graph.messages[5].nodeSummaries = {
-      segment: generatedSummary(graph.messages.slice(4), "s"),
+
+    graph.nodes.f.nodeSummaries = {
+      segment: generatedSummary(Conversation(graph).projectActive().slice(4), "s"),
     };
 
     const history = assembleHistory(graph, {
@@ -116,6 +150,7 @@ describe("conversation context", () => {
 
   test("combines representations from interleaved Outline Chains", () => {
     const root = conversationNode({ id: "1A", role: "user", content: "xxxx" });
+
     const branchUser = conversationNode({
       id: "2A",
       role: "user",
@@ -123,6 +158,7 @@ describe("conversation context", () => {
       parentId: root.id,
       outlineLevel: 2,
     });
+
     const branchAssistant = conversationNode({
       id: "2B",
       role: "assistant",
@@ -130,19 +166,24 @@ describe("conversation context", () => {
       parentId: branchUser.id,
       outlineLevel: 2,
     });
+
     root.activeBranchRootId = branchUser.id;
+
     const rootAssistant = conversationNode({
       id: "1B",
       role: "assistant",
       content: "xxxx",
       parentId: root.id,
     });
+
     branchAssistant.nodeSummaries = {
       segment: generatedSummary([branchUser, branchAssistant], "x"),
     };
+
     rootAssistant.nodeSummaries = {
       segment: generatedSummary([root, rootAssistant], "x"),
     };
+
     const graph = conversationState([root, branchUser, branchAssistant, rootAssistant], {
       activeCursorId: rootAssistant.id,
     });
@@ -164,14 +205,18 @@ describe("conversation context", () => {
       { id: "a", role: "user", content: "x".repeat(400) },
       { id: "b", role: "assistant", content: "x".repeat(400) },
     ]);
-    graph.messages[1].nodeSummaries = {
+
+    graph.nodes.b.nodeSummaries = {
       segment: {
-        ...generatedSummary(graph.messages, "stale available"),
+        ...generatedSummary(Conversation(graph).projectActive(), "stale available"),
         sourceDigest: "stale",
       },
     };
+
     const invalidGraph = structuredClone(graph);
-    invalidGraph.messages[1].nodeSummaries!.segment!.sourceNodeIds = ["missing", "b"];
+
+    invalidGraph.nodes.b.nodeSummaries!.segment!.sourceNodeIds = ["missing", "b"];
+
     const assemble = (state: Conversation.State) =>
       assembleHistory(state, {
         availableTokens: 8,
@@ -189,7 +234,8 @@ describe("conversation context", () => {
       { id: "b", role: "assistant", content: "old answer" },
       { id: "current", role: "user", content: "now" },
     ]);
-    const context = Conversation(graph).context.assemble({
+
+    const context = Conversation(graph).context.assemble("current", {
       systemInputs: [Conversation.createMessage({ role: "system", content: "system" })],
       pinnedInputs: [Conversation.createMessage({ role: "user", content: "pinned" })],
       globalMemoryInput: Conversation.createMessage({ role: "system", content: "memory" }),
@@ -209,30 +255,30 @@ describe("conversation context", () => {
     expect(context.effectiveMaxOutputTokens).toBeLessThanOrEqual(4_000);
   });
 
-  test("requires the cursor to identify a current user input", () => {
+  test("rejects an assistant as the context endpoint", () => {
     const graph = linearConversation([
       { id: "a", role: "user", content: "question" },
       { id: "b", role: "assistant", content: "answer" },
     ]);
 
     expect(() =>
-      Conversation(graph).context.assemble({
+      Conversation(graph).context.assemble("b", {
         systemInputs: [],
         pinnedInputs: [],
         budget: { contextWindowTokens: 32_000, requestedOutputTokens: 4_000 },
         recentRawNodeCount: 2,
         summaries: "enabled",
       }),
-    ).toThrow("Conversation cursor must point to the current user input");
+    ).toThrow("Context must end at a valid user input");
   });
 
-  test("keeps the cursor input as a required suffix when history does not fit", () => {
+  test("keeps the specified input as a required suffix when history does not fit", () => {
     const graph = linearConversation([
       { id: "old", role: "user", content: "x".repeat(4_000) },
       { id: "current", role: "user", content: "now" },
     ]);
 
-    const context = Conversation(graph).context.assemble({
+    const context = Conversation(graph).context.assemble("current", {
       systemInputs: [],
       pinnedInputs: [],
       budget: { contextWindowTokens: 1_024, requestedOutputTokens: 128 },
@@ -260,19 +306,27 @@ describe("conversation context", () => {
             : "x".repeat(1_000),
       })),
     );
-    for (let index = 1; index < graph.messages.length; index += 2) {
-      graph.messages[index].nodeSummaries = {
-        segment: generatedSummary(graph.messages.slice(index - 1, index + 1), "x"),
+
+    for (let index = 1; index < Conversation(graph).projectActive().length; index += 2) {
+      graph.nodes[`n${index}`].nodeSummaries = {
+        segment: generatedSummary(
+          Conversation(graph)
+            .projectActive()
+            .slice(index - 1, index + 1),
+          "x",
+        ),
       };
     }
 
     // Thread CPU time isolates planner cost from other Vitest workers in this process.
     const startedAt = process.threadCpuUsage();
+
     const history = assembleHistory(graph, {
       availableTokens: 160,
       recentRawNodeCount: 8,
       summaries: "enabled",
     });
+
     const cpu = process.threadCpuUsage(startedAt);
     const duration = (cpu.user + cpu.system) / 1_000;
 

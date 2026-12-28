@@ -1,82 +1,92 @@
-import { REQUEST_TIMEOUT_MS } from "../constant";
 import { Conversation } from "../utils/conversation";
-import { prettyObject } from "../utils/format";
-import type { Mask } from "./mask";
+import type { ChatPersistedState, ChatSession } from "./chat-types";
 
-export interface ChatStat {
-  tokenCount: number;
-  wordCount: number;
-  charCount: number;
+export function sessionFields({
+  id,
+  topic,
+  pendingOutlineDelta,
+  globalMemory,
+  stat,
+  lastUpdate,
+  mask,
+}: Omit<ChatSession, "conversation" | "pinnedInputs">) {
+  return { id, topic, pendingOutlineDelta, globalMemory, stat, lastUpdate, mask };
 }
 
-export interface ChatSession extends Conversation.State {
-  id: string;
-  topic: string;
-
-  pendingOutlineDelta?: -1 | 1;
-  pinnedInputs: Conversation.Message[];
-  globalMemory: Conversation.GlobalMemory;
-  stat: ChatStat;
-  lastUpdate: number;
-
-  mask: Mask;
-}
-
-export interface ChatPersistedState {
-  sessions: ChatSession[];
-  currentSessionIndex: number;
-  lastInput: string;
-  lastUpdateTime: number;
-}
-
-export function serializeChatNode(node: Conversation.Node) {
-  return Conversation.serializeNode({
-    ...node,
-    // An empty in-flight response must remain retryable after a reload.
-    isError: node.isError || (node.streaming && !node.content.length && !node.reasoning.length),
-  });
-}
-
+// Backups retain the array-based exchange format, including inactive branches.
 export function serializeChatSession(session: ChatSession) {
+  const { conversation, pinnedInputs } = session;
+  const { rootNodeId, activeCursorId, nodes } = conversation;
+
   return {
-    ...session,
-    messages: session.messages.map(serializeChatNode),
-    pinnedInputs: session.pinnedInputs.map(Conversation.serializeMessage),
+    ...sessionFields(session),
+    rootNodeId,
+    activeCursorId,
+    messages: Object.values(nodes).map(Conversation.serializeNode),
+    pinnedInputs: pinnedInputs.map(Conversation.serializeMessage),
   };
 }
 
 export type SerializedChatSession = ReturnType<typeof serializeChatSession>;
 
 export function restoreChatSession(session: SerializedChatSession): ChatSession {
-  const stopTiming = Date.now() - REQUEST_TIMEOUT_MS;
+  const { rootNodeId, activeCursorId, messages, pinnedInputs } = session;
+  const nodes: Conversation.State["nodes"] = Object.create(null);
+
+  for (const message of messages) {
+    if (Object.hasOwn(nodes, message.id)) {
+      throw new Error(`Duplicate conversation node ID: ${message.id}`);
+    }
+
+    nodes[message.id] = Conversation.deserializeNode(message);
+  }
+
+  const conversation = { rootNodeId, activeCursorId, nodes };
+
+  Conversation(conversation).validate();
+
   return {
-    ...session,
-    messages: session.messages.map((message) => {
-      const restored = Conversation.deserializeNode(message);
-      const isStale = new Date(message.date).getTime() < stopTiming;
-      if (
-        message.content.length === 0 &&
-        !message.reasoning &&
-        ((message as Conversation.SerializedNode & { streaming?: boolean }).streaming ||
-          message.isError ||
-          isStale)
-      ) {
-        restored.isError = true;
-        restored.content = prettyObject({ error: true, message: "empty response" });
-      }
-      return restored;
-    }),
-    pinnedInputs: session.pinnedInputs.map(Conversation.deserializeMessage),
+    ...sessionFields(session),
+    conversation,
+    pinnedInputs: pinnedInputs.map(Conversation.deserializeMessage),
   };
 }
 
 export function serializeChatState(state: ChatPersistedState) {
   return {
-    sessions: state.sessions.map(serializeChatSession),
-    currentSessionIndex: state.currentSessionIndex,
+    sessions: state.sessionIds.map((id) => serializeChatSession(state.sessions[id])),
+    currentSessionIndex: state.sessionIds.indexOf(state.currentSessionId),
     lastInput: state.lastInput,
     lastUpdateTime: state.lastUpdateTime,
   };
 }
 
 export type SerializedChatState = ReturnType<typeof serializeChatState>;
+
+export function restoreChatState(data: SerializedChatState): ChatPersistedState {
+  const { currentSessionIndex, lastInput, lastUpdateTime } = data;
+
+  const sessions: ChatPersistedState["sessions"] = Object.create(null);
+
+  const sessionIds = data.sessions.map((session) => {
+    if (Object.hasOwn(sessions, session.id)) {
+      throw new Error(`Duplicate session ID: ${session.id}`);
+    }
+
+    sessions[session.id] = restoreChatSession(session);
+
+    return session.id;
+  });
+
+  if (sessionIds.length && !sessionIds[currentSessionIndex]) {
+    throw new Error("Invalid current session index");
+  }
+
+  return {
+    sessions,
+    sessionIds,
+    currentSessionId: sessionIds[currentSessionIndex] ?? "",
+    lastInput,
+    lastUpdateTime,
+  };
+}

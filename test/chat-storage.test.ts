@@ -1,4 +1,4 @@
-import { rawStore, resetTestIndexedDB } from "./helpers/indexeddb";
+import { rawStore, resetTestIndexedDB, seedV1Database } from "./helpers/indexeddb";
 import { del, get, keys, set } from "idb-keyval";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { StoreKey } from "../app/constant";
@@ -12,7 +12,19 @@ import {
   closeStorageDatabase,
 } from "../app/utils/indexedDB-storage";
 import { createPersistStore } from "../app/utils/store";
+import { deserializeAppState, getLocalAppState, mergeAppState } from "../app/utils/sync";
+import {
+  restoreChatState,
+  serializeChatState,
+  type SerializedChatState,
+} from "../app/store/chat-serialization";
+import type { ChatPersistedState } from "../app/store/chat-types";
+import { baselineChat } from "./fixtures/chat-a6bc96d5";
 import { linearConversation } from "./fixtures/conversation";
+
+vi.mock("../app/store/prompt", () => ({
+  usePromptStore: { getState: () => ({ prompts: {} }), setState: vi.fn() },
+}));
 
 const name = "test-chat";
 const keyval = rawStore(KEYVAL_STORE);
@@ -25,17 +37,19 @@ function snapshot() {
   const session = {
     ...useChatStore.getState().currentSession(),
     id: "one",
-    ...linearConversation([
+    conversation: linearConversation([
       { id: "user", role: "user", content: "question" },
       { id: "bot", role: "assistant", content: "partial" },
     ]),
   };
+
   return {
     version: CHAT_STORAGE_VERSION,
     state: {
-      sessions: [session, { ...session, id: "two" }],
+      sessions: { one: session, two: { ...session, id: "two" } },
+      sessionIds: ["one", "two"],
       lastInput: "",
-      currentSessionIndex: 1,
+      currentSessionId: "two",
       lastUpdateTime: 0,
     },
   };
@@ -49,56 +63,76 @@ afterEach(async () => {
 
 test("writes only the changed node and root without touching localStorage, and ignores corrupt localStorage on reload", async () => {
   const storage = createChatStorage();
+
   expect(await storage.getItem(name)).toBeNull();
+
   const value = snapshot();
+
   await storage.setItem(name, value);
 
-  const [first, second] = value.state.sessions;
-  const graph = Conversation(first).updateNodeData("bot", (node) => {
-    node.streaming = true;
-    node.reasoning = "thinking";
-    node.content = "answer";
-  });
+  const { one: first, two: second } = value.state.sessions;
+
+  const conversation = Conversation.mutate(first.conversation, (tree) =>
+    tree.node("bot").update((node) => {
+      node.streaming = true;
+      node.reasoning = "thinking";
+      node.content = "answer";
+    }),
+  );
 
   const write = vi.spyOn(IDBObjectStore.prototype, "put");
   const removeLocal = vi.spyOn(Storage.prototype, "removeItem");
+
   await storage.setItem(name, {
     ...value,
-    state: { ...value.state, sessions: [{ ...first, ...graph.state }, second] },
+    state: { ...value.state, sessions: { one: { ...first, conversation }, two: second } },
   });
 
   expect(write.mock.calls.map(([, key]) => key)).toEqual([["one", "bot"], name]);
   expect(removeLocal).not.toHaveBeenCalled();
 
   localStorage.setItem(name, "{corrupt-legacy");
+
   const saved = await reload();
-  expect(saved.currentSessionIndex).toBe(1);
-  expect(saved.sessions[0].messages[1]).toMatchObject({
+
+  expect(saved.currentSessionId).toBe("two");
+  expect(saved.sessions.one.conversation.nodes.bot).toMatchObject({
     content: "answer",
     reasoning: "thinking",
     streaming: false,
   });
-  expect(saved.sessions[1].messages[1].content).toBe("partial");
+  expect(saved.sessions.two.conversation.nodes.bot.content).toBe("partial");
 });
 
 test("preserves legacy localStorage on migrate throw or write abort without _hasHydrated, then retries cleanly", async () => {
+  const {
+    sessions: oldSessions,
+    currentSessionIndex,
+    lastInput,
+    lastUpdateTime,
+  } = baselineChat.state;
+
   const oldSnapshot = {
     version: 3.9,
-    state: {
-      sessions: [snapshot().state.sessions[0]],
-      currentSessionIndex: 0,
-      lastInput: "legacy",
-      lastUpdateTime: 0,
-    },
+    state: { sessions: oldSessions, currentSessionIndex, lastInput, lastUpdateTime },
   };
+
   const raw = JSON.stringify(oldSnapshot);
+
   localStorage.setItem(StoreKey.Chat, raw);
 
   const originalPut = IDBObjectStore.prototype.put;
+
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const createTestChat = (migrate: (persisted: any) => any) =>
+
+  const createTestChat = (migrate: (persisted: unknown) => ChatPersistedState) =>
     createPersistStore(
-      { sessions: [] as typeof oldSnapshot.state.sessions, currentSessionIndex: 0, lastInput: "" },
+      {
+        sessions: {} as ChatPersistedState["sessions"],
+        sessionIds: [] as string[],
+        currentSessionId: "",
+        lastInput: "",
+      },
       () => ({}),
       {
         name: StoreKey.Chat,
@@ -112,30 +146,40 @@ test("preserves legacy localStorage on migrate throw or write abort without _has
   const migrateFailed = createTestChat(() => {
     throw new Error("migrate boom");
   });
+
   await migrateFailed.persist.rehydrate();
+
   expect(migrateFailed.getState()._hasHydrated).toBe(false);
+
   migrateFailed.setState({ lastInput: "overwrite-attempt" });
+
   expect(localStorage.getItem(StoreKey.Chat)).toBe(raw);
   expect(await get(StoreKey.Chat, keyval)).toBeUndefined();
 
   vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
     throw new Error("tx abort");
   });
+
   const writeFailed = createTestChat((persisted) => ({
-    ...persisted,
+    ...restoreChatState(persisted as SerializedChatState),
     lastInput: "migrated-input",
   }));
+
   await writeFailed.persist.rehydrate();
+
   expect(writeFailed.getState()._hasHydrated).toBe(false);
   expect(localStorage.getItem(StoreKey.Chat)).toBe(raw);
   expect(await get(StoreKey.Chat, keyval)).toBeUndefined();
 
   vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(originalPut);
+
   const retried = createTestChat((persisted) => ({
-    ...persisted,
+    ...restoreChatState(persisted as SerializedChatState),
     lastInput: "migrated-input",
   }));
+
   await retried.persist.rehydrate();
+
   expect(retried.getState()._hasHydrated).toBe(true);
   expect(retried.getState().lastInput).toBe("migrated-input");
   expect(localStorage.getItem(StoreKey.Chat)).toBeNull();
@@ -144,28 +188,41 @@ test("preserves legacy localStorage on migrate throw or write abort without _has
 
 test("a burst keeps the first and newest snapshots and deletes removed session rows and nodes", async () => {
   const storage = createChatStorage();
+
   await storage.getItem(name);
+
   const value = snapshot();
   const write = vi.spyOn(IDBObjectStore.prototype, "put");
   const first = storage.setItem(name, value);
-  const session = value.state.sessions[1];
+  const session = value.state.sessions.two;
+
   const next = {
     ...session,
     topic: "changed",
-    messages: session.messages.slice(0, 1),
-    activeCursorId: "user",
+    conversation: {
+      ...session.conversation,
+      nodes: { user: session.conversation.nodes.user },
+      activeCursorId: "user",
+    },
   };
+
   let last!: Promise<void>;
+
   for (let i = 1; i <= 5; i++) {
     last = storage.setItem(name, {
       ...value,
-      state: { ...value.state, sessions: [next], lastInput: String(i) },
+      state: { ...value.state, sessionIds: ["two"], sessions: { two: next }, lastInput: String(i) },
     });
   }
+
   await Promise.all([first, last]);
+
   expect(write.mock.calls.filter(([, key]) => key === name)).toHaveLength(2);
   expect(await reload()).toMatchObject({
-    sessions: [{ id: "two", topic: "changed", messages: [{ id: "user" }] }],
+    sessionIds: ["two"],
+    sessions: {
+      two: { id: "two", topic: "changed", conversation: { nodes: { user: { id: "user" } } } },
+    },
     lastInput: "5",
   });
   expect(await keys(sessions)).toEqual(["two"]);
@@ -174,11 +231,13 @@ test("a burst keeps the first and newest snapshots and deletes removed session r
 
 test("removing chat discards buffered writes and preserves unrelated ordinary stores in keyval", async () => {
   const storage = createChatStorage();
+
   await storage.getItem(name);
   await set("unrelated", { version: 0, state: { keep: true } }, keyval);
   storage.setItem(name, snapshot());
   storage.setItem(name, snapshot());
   await storage.removeItem(name);
+
   expect(await storage.getItem(name)).toBeNull();
   expect(await get("unrelated", keyval)).toEqual({ version: 0, state: { keep: true } });
   expect(await keys(sessions)).toEqual([]);
@@ -187,16 +246,22 @@ test("removing chat discards buffered writes and preserves unrelated ordinary st
 
 test("rejects and aborts partial updates on a failed write, then retries against committed state", async () => {
   const storage = createChatStorage();
+
   await storage.getItem(name);
+
   const value = snapshot();
+
   await storage.setItem(name, value);
+
   const original = IDBObjectStore.prototype.put;
   const write = vi.spyOn(IDBObjectStore.prototype, "put");
-  const [first, second] = value.state.sessions;
+  const { one: first, two: second } = value.state.sessions;
+
   const updated = {
     ...value,
-    state: { ...value.state, sessions: [{ ...first, topic: "updated" }, second] },
+    state: { ...value.state, sessions: { one: { ...first, topic: "updated" }, two: second } },
   };
+
   write
     .mockImplementationOnce(function (this: IDBObjectStore, row, key) {
       return original.call(this, row, key);
@@ -204,38 +269,332 @@ test("rejects and aborts partial updates on a failed write, then retries against
     .mockImplementationOnce(() => {
       throw new Error("quota");
     });
+
   await expect(storage.setItem(name, updated)).rejects.toThrow("quota");
-  expect((await reload()).sessions[0].topic).toBe(first.topic);
+
+  expect((await reload()).sessions.one.topic).toBe(first.topic);
+
   await storage.setItem(name, updated);
-  expect((await reload()).sessions[0].topic).toBe("updated");
+
+  expect((await reload()).sessions.one.topic).toBe("updated");
 });
 
 test("restores session order and message order across tabs with different baselines", async () => {
   const a = createChatStorage();
   const b = createChatStorage();
+
   await a.getItem(name);
+
   const value = snapshot();
+
   await a.setItem(name, value);
+
   const other = (await b.getItem(name))!;
-  const [first, second] = value.state.sessions;
-  await a.setItem(name, { ...value, state: { ...value.state, sessions: [first] } });
+  const { one: first, two: second } = value.state.sessions;
+
+  await a.setItem(name, {
+    ...value,
+    state: {
+      ...value.state,
+      sessions: { one: first },
+      sessionIds: ["one"],
+      currentSessionId: "one",
+    },
+  });
+
   await b.setItem(name, {
     ...other,
-    state: { ...other.state, sessions: other.state.sessions.slice().reverse() },
+    state: { ...other.state, sessionIds: other.state.sessionIds.slice().reverse() },
   });
+
   const saved = await reload();
-  expect(saved.sessions.map((s) => s.id)).toEqual([second.id, first.id]);
-  expect(saved.sessions[0].messages.map((m) => m.id)).toEqual(["user", "bot"]);
+
+  expect(saved.sessionIds).toEqual([second.id, first.id]);
+  expect(
+    Conversation(saved.sessions.two.conversation)
+      .projectActive()
+      .map((m) => m.id),
+  ).toEqual(["user", "bot"]);
 });
 
 test("does not replace a broken snapshot with default data on a failed read", async () => {
   const storage = createChatStorage();
+
   await storage.getItem(name);
+
   const value = snapshot();
+
   await storage.setItem(name, value);
+
   const root = await get(name, keyval);
+
   await del(["one", "bot"], nodes);
-  await expect(storage.getItem(name)).rejects.toThrow("Missing persisted message");
+  await expect(storage.getItem(name)).rejects.toThrow();
   await storage.setItem(name, snapshot());
+
   expect(await get(name, keyval)).toEqual(root);
+});
+
+test.each(["indexedDB", "localStorage"])(
+  "migrates a6bc96d5 from %s atomically and can retry after an abort",
+  async (source) => {
+    const raw = JSON.stringify(baselineChat);
+
+    if (source === "indexedDB") {
+      await seedV1Database({ [name]: raw });
+      localStorage.setItem(name, "{broken-copy");
+    } else {
+      localStorage.setItem(name, raw);
+    }
+
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const createTestChat = () =>
+      createPersistStore(
+        {
+          sessions: {} as ChatPersistedState["sessions"],
+          sessionIds: [] as string[],
+          currentSessionId: "",
+          lastInput: "",
+        },
+        () => ({}),
+        {
+          name,
+          version: CHAT_STORAGE_VERSION,
+          storage: createChatStorage(),
+          skipHydration: true,
+          partialize: ({ sessions, sessionIds, currentSessionId, lastInput, lastUpdateTime }) => ({
+            sessions,
+            sessionIds,
+            currentSessionId,
+            lastInput,
+            lastUpdateTime,
+          }),
+          migrate: (persisted) => restoreChatState(persisted as SerializedChatState),
+        },
+      );
+
+    const original = IDBObjectStore.prototype.put;
+
+    const write = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      row,
+      key,
+    ) {
+      if (this.name === NODES_STORE) {
+        throw new Error("abort migration");
+      }
+
+      return original.call(this, row, key);
+    });
+
+    const failed = createTestChat();
+
+    await failed.persist.rehydrate();
+    expect(failed.getState()._hasHydrated).toBe(false);
+    failed.setState({ lastInput: "overwrite-attempt" });
+
+    expect(await keys(sessions)).toEqual([]);
+    expect(await keys(nodes)).toEqual([]);
+    expect(await get(name, keyval)).toBe(source === "indexedDB" ? raw : undefined);
+    expect(localStorage.getItem(name)).toBe(source === "localStorage" ? raw : "{broken-copy");
+
+    write.mockRestore();
+
+    const retried = createTestChat();
+
+    await retried.persist.rehydrate();
+    expect(retried.getState()._hasHydrated).toBe(true);
+
+    const { sessions: migratedSessions, sessionIds, currentSessionId, lastInput, lastUpdateTime } =
+      retried.getState();
+
+    const state = {
+      sessions: migratedSessions,
+      sessionIds,
+      currentSessionId,
+      lastInput,
+      lastUpdateTime,
+    };
+
+    expect(state).toMatchObject({
+      sessionIds: ["first", "second"],
+      currentSessionId: "second",
+      lastInput: "last",
+      lastUpdateTime: 345,
+    });
+    expect(localStorage.getItem(name)).toBeNull();
+    expect((await get(name, keyval)).version).toBe(CHAT_STORAGE_VERSION);
+    expect((await get(name, keyval)).state).toEqual({
+      sessionIds: ["first", "second"],
+      currentSessionId: "second",
+      lastInput: "last",
+      lastUpdateTime: 345,
+    });
+
+    const row = await get("second", sessions);
+
+    expect(row).not.toHaveProperty("messages");
+    expect(row).not.toHaveProperty("nodeIds");
+    expect(row).not.toHaveProperty("nodeCount");
+
+    const stored = await get(["second", "reply"], nodes);
+
+    expect(stored).not.toHaveProperty("date");
+    expect(stored).not.toHaveProperty("audio_url");
+    expect(stored).not.toHaveProperty("streaming");
+    expect(stored).not.toHaveProperty("isMcpResponse");
+
+    const restored = await reload();
+
+    expect(restored).toEqual(state);
+
+    const { conversation, pinnedInputs } = restored.sessions.second;
+
+    expect(
+      Conversation(conversation)
+        .projectActive()
+        .map((node) => node.id),
+    ).toEqual(["question", "reply"]);
+    expect(conversation.nodes.branch).toMatchObject({ createdAt: 0, content: "", isError: false });
+    expect(conversation.nodes.reply).toMatchObject({
+      audioUrl: "/voice.wav",
+      createdAt: new Date(2024, 11, 25, 10, 20, 30).getTime(),
+      reasoningDurationMs: 0,
+      nodeSummaries: { segment: { content: "summary" } },
+    });
+    expect(pinnedInputs[0]).toMatchObject({ createdAt: 0, content: "pinned", streaming: false });
+  },
+);
+
+test("backups keep old selection and audio fields, numeric times and inactive branches", () => {
+  const state = restoreChatState(JSON.parse(JSON.stringify(baselineChat.state)));
+  const reply = state.sessions.second.conversation.nodes.reply;
+
+  reply.updatedAt = reply.createdAt + 1234;
+
+  const backup = serializeChatState(state);
+
+  expect(backup.currentSessionIndex).toBe(1);
+  expect(backup.sessions[1].messages.find((message) => message.id === "reply")).toMatchObject({
+    audio_url: "/voice.wav",
+    date: expect.any(String),
+    updatedAt: reply.updatedAt,
+  });
+
+  backup.sessions[1].messages.reverse().forEach((message) => {
+    message.date = "invalid";
+  });
+
+  expect(restoreChatState(JSON.parse(JSON.stringify(backup)))).toEqual(state);
+});
+
+test("session ordering, cursor, and inactive branches write only affected records", async () => {
+  const storage = createChatStorage();
+
+  await storage.getItem(name);
+
+  const { version, state } = snapshot();
+
+  await storage.setItem(name, { version, state });
+
+  const write = vi.spyOn(IDBObjectStore.prototype, "put");
+
+  const reordered = { ...state, sessionIds: ["two", "one"] };
+
+  await storage.setItem(name, { version, state: reordered });
+
+  expect(write.mock.calls.map(([, key]) => key)).toEqual([name]);
+
+  write.mockClear();
+
+  const selected = { ...reordered, currentSessionId: "one" };
+
+  await storage.setItem(name, { version, state: selected });
+
+  expect(write.mock.calls.map(([, key]) => key)).toEqual([name]);
+
+  write.mockClear();
+
+  const { one, two } = selected.sessions;
+  const moved = { ...one, conversation: { ...one.conversation, activeCursorId: "user" } };
+
+  await storage.setItem(name, { version, state: { ...selected, sessions: { one: moved, two } } });
+
+  expect(write.mock.calls.map(([, key]) => key)).toEqual(["one", name]);
+
+  write.mockClear();
+
+  const branch = Conversation.createNode({
+    id: "branch",
+    role: "assistant",
+    parentId: "user",
+    outlineLevel: 2,
+  });
+
+  const inserted = {
+    ...moved,
+    conversation: { ...moved.conversation, nodes: { ...moved.conversation.nodes, branch } },
+  };
+
+  await storage.setItem(name, {
+    version,
+    state: { ...selected, sessions: { one: inserted, two } },
+  });
+
+  expect(write.mock.calls.map(([, key]) => key)).toEqual([["one", "branch"], name]);
+  expect((await reload()).sessions.one.conversation.nodes.branch).toEqual(branch);
+});
+
+test("a valid remote tree that conflicts with a local successor is rejected without losing other sessions or selection", () => {
+  const local = getLocalAppState();
+  const chat = local[StoreKey.Chat];
+  const { one } = snapshot().state.sessions;
+
+  Object.assign(chat, {
+    sessions: { one },
+    sessionIds: ["one"],
+    currentSessionId: "one",
+  });
+
+  const remote = structuredClone(local);
+  const { two } = snapshot().state.sessions;
+
+  two.lastUpdate = one.lastUpdate + 1;
+
+  const conflicting = {
+    ...one,
+    conversation: linearConversation([
+      { id: "user", role: "user", content: "question" },
+      { id: "other-reply", role: "assistant", content: "other answer" },
+    ]),
+  };
+
+  Object.assign(remote[StoreKey.Chat], {
+    sessions: { one: conflicting, two },
+    sessionIds: ["two", "one"],
+    currentSessionId: "two",
+  });
+
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  const result = mergeAppState(local, remote)[StoreKey.Chat];
+
+  expect(warning).toHaveBeenCalledOnce();
+  expect(result.sessions.one).toBe(one);
+  expect(result.sessions.two).toBe(two);
+  expect(result.sessionIds).toEqual(["two", "one"]);
+  expect(result.currentSessionId).toBe("one");
+});
+
+test("the application backup importer accepts a6bc96d5 data and validates its graph before publication", () => {
+  const data = { [StoreKey.Chat]: structuredClone(baselineChat.state) };
+  const state = deserializeAppState(JSON.stringify(data))[StoreKey.Chat];
+
+  expect(state.currentSessionId).toBe("second");
+  expect(state.sessions.second.conversation.nodes.branch.content).toBe("");
+
+  Object.assign(data[StoreKey.Chat].sessions[1].messages[0], { parentId: "missing" });
+
+  expect(() => deserializeAppState(JSON.stringify(data))).toThrow();
 });
