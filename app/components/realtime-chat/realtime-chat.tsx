@@ -8,7 +8,7 @@ import PowerIcon from "@/app/icons/power.svg";
 import VoiceIcon from "@/app/icons/voice.svg";
 import VoiceOffIcon from "@/app/icons/voice-off.svg";
 import { AudioHandler } from "@/app/lib/audio";
-import { useAppConfig, useChatStore } from "@/app/store";
+import { chatActions, useAppConfig, useChatStore } from "@/app/store";
 import { uploadImage } from "@/app/utils/chat";
 import { Conversation } from "@/app/utils/conversation";
 
@@ -139,21 +139,19 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
   const handleResponse = async (response: RTResponse) => {
     for await (const item of response) {
       if (item.type === "message" && item.role === "assistant") {
-        const botMessage = await useChatStore
-          .getState()
-          .withConversationStructure(sessionId, () => {
-            const message = Conversation.createNode({
-              role: item.role,
-              content: "",
-              streaming: true,
-            });
-
-            useChatStore.getState().updateSession(sessionId, (draft) => {
-              draft.conversation.insert(message);
-            });
-
-            return message;
+        const botMessage = await chatActions.withConversationStructure(sessionId, () => {
+          const message = Conversation.createNode({
+            role: item.role,
+            content: "",
+            streaming: true,
           });
+
+          chatActions.updateSession(sessionId, (draft) => {
+            draft.conversation.insert(message);
+          });
+
+          return message;
+        });
         let messageContent = "";
         let hasAudio = false;
 
@@ -181,12 +179,12 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
               await Promise.all([textTask(), audioTask()]);
             }
 
-            useChatStore.getState().updateNode(sessionId, botMessage.id, (message) => {
+            chatActions.updateNode(sessionId, botMessage.id, (message) => {
               message.content = messageContent;
             });
           }
         } finally {
-          useChatStore.getState().updateNode(sessionId, botMessage.id, (message) => {
+          chatActions.updateNode(sessionId, botMessage.id, (message) => {
             message.streaming = false;
           });
         }
@@ -196,7 +194,7 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
           const blob = audioHandlerRef.current?.savePlayFile();
 
           uploadImage(blob!).then((audioUrl) => {
-            useChatStore.getState().updateNode(sessionId, botMessage.id, (message) => {
+            chatActions.updateNode(sessionId, botMessage.id, (message) => {
               message.audioUrl = audioUrl;
             });
           });
@@ -209,10 +207,10 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
     await item.waitForCompletion();
 
     if (item.transcription) {
-      const userMessage = await useChatStore.getState().withConversationStructure(sessionId, () => {
+      const userMessage = await chatActions.withConversationStructure(sessionId, () => {
         const message = Conversation.createNode({ role: "user", content: item.transcription });
 
-        useChatStore.getState().updateSession(sessionId, (draft) => {
+        chatActions.updateSession(sessionId, (draft) => {
           draft.conversation.insert(message);
         });
 
@@ -224,7 +222,7 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
       const blob = audioHandlerRef.current?.saveRecordFile(audioStartMillis, audioEndMillis);
 
       uploadImage(blob!).then((audioUrl) => {
-        useChatStore.getState().updateNode(sessionId, userMessage.id, (message) => {
+        chatActions.updateNode(sessionId, userMessage.id, (message) => {
           message.audioUrl = audioUrl;
         });
       });

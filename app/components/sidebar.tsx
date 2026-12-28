@@ -21,7 +21,7 @@ import AutoIcon from "../icons/auto.svg";
 
 import Locale from "../locales";
 
-import { Theme, useAppConfig, useChatStore } from "../store";
+import { chatActions, Theme, useAppConfig, useChatStore } from "../store";
 
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -50,15 +50,13 @@ const ChatList = dynamic(async () => (await import("./chat-list")).ChatList, {
 });
 
 export function useHotKey() {
-  const nextSession = useChatStore((state) => state.nextSession);
-
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey) {
         if (e.key === "ArrowUp") {
-          nextSession(-1);
+          chatActions.nextSession(-1);
         } else if (e.key === "ArrowDown") {
-          nextSession(1);
+          chatActions.nextSession(1);
         }
       }
     };
@@ -66,7 +64,7 @@ export function useHotKey() {
     window.addEventListener("keydown", onKeyDown);
 
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 }
 
 export function useDragSideBar() {
@@ -337,7 +335,7 @@ export function SideBar(props: { className?: string }) {
                     const sessionId = useChatStore.getState().currentSessionId;
 
                     if (sessionId && (await confirm(Locale.Home.DeleteChat))) {
-                      useChatStore.getState().deleteSession(sessionId);
+                      chatActions.deleteSession(sessionId);
                     }
                   }}
                 />
@@ -376,7 +374,7 @@ export function SideBar(props: { className?: string }) {
               text={shouldNarrow ? undefined : Locale.Home.NewChat}
               onClick={() => {
                 if (config.dontShowMaskSplashScreen) {
-                  useChatStore.getState().newSession();
+                  chatActions.newSession();
                   navigate(Path.Chat);
                 } else {
                   navigate(Path.NewChat);

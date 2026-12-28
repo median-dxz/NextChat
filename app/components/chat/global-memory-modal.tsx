@@ -7,7 +7,7 @@ import BrainIcon from "../../icons/brain.svg";
 import ConfirmIcon from "../../icons/confirm.svg";
 import LoadingButtonIcon from "../../icons/loading.svg";
 import Locale from "../../locales";
-import { useChatStore } from "../../store";
+import { chatActions, useChatStore } from "../../store";
 import { useAllModels } from "../../utils/hooks";
 import { getModelProvider } from "../../utils/model";
 import { IconButton } from "../button";
@@ -24,7 +24,7 @@ export function GlobalMemoryModal({ sessionId }: { sessionId: string }) {
   const availableModels = useAllModels().filter((model) => model.available);
 
   const save = () => {
-    useChatStore.getState().editGlobalMemory(sessionId, { enabled, prompt, content });
+    chatActions.editGlobalMemory(sessionId, { enabled, prompt, content });
   };
   const update = async () => {
     save();
@@ -33,7 +33,7 @@ export function GlobalMemoryModal({ sessionId }: { sessionId: string }) {
     try {
       const [model, providerName] = getModelProvider(updateModel);
 
-      await useChatStore.getState().updateGlobalMemory(
+      await chatActions.updateGlobalMemory(
         sessionId,
         prompt,
         updateModel === "@"

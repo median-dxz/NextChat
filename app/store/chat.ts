@@ -1041,3 +1041,47 @@ export const useChatStore = createPersistStore(
     },
   },
 );
+
+type ChatStoreState = ReturnType<typeof useChatStore.getState>;
+
+type ChatActionKey = {
+  [K in keyof ChatStoreState]: ChatStoreState[K] extends (...args: never[]) => unknown ? K : never;
+}[keyof ChatStoreState];
+
+function forward<K extends ChatActionKey>(key: K): ChatStoreState[K] {
+  return ((...args: Parameters<ChatStoreState[K]>) =>
+    (useChatStore.getState()[key] as (...args: Parameters<ChatStoreState[K]>) => unknown)(
+      ...args,
+    )) as ChatStoreState[K];
+}
+
+export const chatActions = {
+  newSession: forward("newSession"),
+  nextSession: forward("nextSession"),
+  forkSession: forward("forkSession"),
+  deleteSession: forward("deleteSession"),
+  selectSession: forward("selectSession"),
+  moveSession: forward("moveSession"),
+  clearSessions: forward("clearSessions"),
+  clearAllData: forward("clearAllData"),
+  onUserInput: forward("onUserInput"),
+  setLastInput: forward("setLastInput"),
+  updateSession: forward("updateSession"),
+  updateNode: forward("updateNode"),
+  deleteMessage: forward("deleteMessage"),
+  retryMessage: forward("retryMessage"),
+  continueFromNode: forward("continueFromNode"),
+  setNextOutlineDelta: forward("setNextOutlineDelta"),
+  selectConversationBranch: forward("selectConversationBranch"),
+  startConversationBranch: forward("startConversationBranch"),
+  beginSessionEdit: forward("beginSessionEdit"),
+  withConversationStructure: <T>(
+    sessionId: string,
+    action: (session: ChatSession) => T | Promise<T>,
+  ) => useChatStore.getState().withConversationStructure(sessionId, action),
+  generateSessionTitle: forward("generateSessionTitle"),
+  requestNodeSummary: forward("requestNodeSummary"),
+  deleteNodeSummary: forward("deleteNodeSummary"),
+  editGlobalMemory: forward("editGlobalMemory"),
+  updateGlobalMemory: forward("updateGlobalMemory"),
+};

@@ -3,7 +3,7 @@ import { useConfirm } from "../overlay-confirm";
 import { toastManager } from "../overlay-toast";
 import { useModalState } from "../use-modal-state";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useDebouncedCallback } from "use-debounce";
 
 import BrainIcon from "../../icons/brain.svg";
@@ -28,6 +28,7 @@ import LoadingIcon from "../../icons/three-dots.svg";
 import StopIcon from "../../icons/pause.svg";
 import {
   BOT_HELLO,
+  chatActions,
   type ChatSession,
   DEFAULT_TOPIC,
   SubmitKey,
@@ -108,8 +109,8 @@ const RealtimeChat = dynamic(
   },
 );
 
-function PinnedInputHint(props: { visible: boolean; onOpen: () => void }) {
-  const context = useChatStore((state) => state.sessions[state.currentSessionId].pinnedInputs);
+function PinnedInputHint(props: { sessionId: string; visible: boolean; onOpen: () => void }) {
+  const context = useChatStore((state) => state.sessions[props.sessionId].pinnedInputs);
 
   return (
     <div className={styles["prompt-toast"]} key="prompt-toast">
@@ -290,22 +291,11 @@ const unauthorizedHello = { ...BOT_HELLO, content: Locale.Error.Unauthorized };
 
 type RenderMessage = Conversation.ReadonlyMessage & { preview?: boolean };
 
-interface MessageActions {
-  onUserStop(id: string): void;
-  onDelete(id: string): void;
-  onResend(message: Conversation.ReadonlyMessage): void;
-  openaiSpeech(text: string): void;
-  setUserInput(text: string): void;
-  view(id: string): void;
-  branch(id: string): void;
-  continueFrom(id: string): void;
-}
-
 interface MessageRowProps {
+  sessionId: string;
   message: RenderMessage;
   mask: ChatSession["mask"];
   config: ReturnType<typeof useAppConfig.getState>;
-  actions: MessageActions;
   isContext: boolean;
   isStored: boolean;
   showActions: boolean;
@@ -316,13 +306,19 @@ interface MessageRowProps {
   speechStatus: boolean;
   scrollRef: ReturnType<typeof useScrollToBottom>["scrollRef"];
   setActionMessageId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  onResend(message: Conversation.ReadonlyMessage): void;
+  onSpeech(text: string): void;
+  onContinueFrom(id: string): void;
+  onViewNode(id: string): void;
+  onSelectBranch(id: string): void;
+  setUserInput(text: string): void;
 }
 
 const MessageRow = React.memo(function MessageRow({
+  sessionId,
   message,
   mask,
   config,
-  actions,
   isContext,
   isStored,
   showActions,
@@ -333,9 +329,14 @@ const MessageRow = React.memo(function MessageRow({
   speechStatus,
   scrollRef,
   setActionMessageId,
+  onResend,
+  onSpeech,
+  onContinueFrom,
+  onViewNode,
+  onSelectBranch,
+  setUserInput,
 }: MessageRowProps) {
   const { fontSize, fontFamily } = config;
-  const { onUserStop, onDelete, onResend, openaiSpeech, setUserInput } = actions;
   const isMobileScreen = useMobileScreen();
   const isUser = message.role === "user";
   const messageText = getMessageText(message.content);
@@ -371,7 +372,7 @@ const MessageRow = React.memo(function MessageRow({
       <IconButton
         icon={<EditIcon />}
         aria={Locale.Chat.Actions.Edit}
-        onClick={() => actions.view(message.id)}
+        onClick={() => onViewNode(message.id)}
       />
     );
   }
@@ -421,7 +422,7 @@ const MessageRow = React.memo(function MessageRow({
                   <ActionButton
                     text={Locale.Chat.Actions.Stop}
                     icon={<StopIcon />}
-                    onClick={() => onUserStop(message.id)}
+                    onClick={() => useChatControllerStore.getState().cancel(sessionId, message.id)}
                   />
                 ) : (
                   <>
@@ -435,7 +436,7 @@ const MessageRow = React.memo(function MessageRow({
                     <ActionButton
                       text={Locale.Chat.Actions.Delete}
                       icon={<DeleteIcon />}
-                      onClick={() => onDelete(message.id)}
+                      onClick={() => chatActions.deleteMessage(sessionId, message.id)}
                     />
 
                     <ActionButton
@@ -449,7 +450,7 @@ const MessageRow = React.memo(function MessageRow({
                           speechStatus ? Locale.Chat.Actions.StopSpeech : Locale.Chat.Actions.Speech
                         }
                         icon={speechStatus ? <SpeakStopIcon /> : <SpeakIcon />}
-                        onClick={() => openaiSpeech(messageText)}
+                        onClick={() => onSpeech(messageText)}
                       />
                     )}
                   </>
@@ -546,14 +547,14 @@ const MessageRow = React.memo(function MessageRow({
               <ActionButton
                 text={Locale.Chat.Graph.Branch}
                 icon={<BranchIcon />}
-                onClick={() => actions.branch(message.id)}
+                onClick={() => onSelectBranch(message.id)}
               />
               <ActionButton
                 text={Locale.Chat.Graph.Continue}
                 icon={<ContinueIcon />}
                 active={isCursorNode}
                 onClick={() => {
-                  actions.continueFrom(message.id);
+                  onContinueFrom(message.id);
                 }}
               />
             </div>
@@ -578,27 +579,138 @@ interface MessageListHandle {
 
 function MessageList({
   ref,
+  sessionId,
   scroll,
   inputRef,
   isLoading,
   userInput,
-  speechStatus,
-  actions,
+  setIsLoading,
+  setUserInput,
+  onOpenSessionConfig,
 }: {
   ref: React.Ref<MessageListHandle>;
+  sessionId: string;
   scroll: ReturnType<typeof useScrollToBottom>;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   isLoading: boolean;
   userInput: string;
-  speechStatus: boolean;
-  actions: MessageActions;
+  setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
+  setUserInput: React.Dispatch<React.SetStateAction<string>>;
+  onOpenSessionConfig(): void;
 }) {
   const isMobileScreen = useMobileScreen();
   const { scrollRef, contentRef, handleScroll, requestBottom, userScrollHandlers } = scroll;
-  const session = useChatStore((state) => state.sessions[state.currentSessionId]);
+  const session = useChatStore((state) => state.sessions[sessionId]);
+
   const config = useAppConfig();
+
   const accessStore = useAccessStore();
   const [actionMessageId, setActionMessageId] = useState<string>();
+  const [speechStatus, setSpeechStatus] = useState(false);
+
+  const nodeModal = useModalState<string>();
+  const branchSelectModal = useModalState<string>();
+
+  const onPinMessage = (message: Conversation.ReadonlyMessage) => {
+    chatActions.updateSession(sessionId, (session) => {
+      session.pinnedInputs.push(
+        Conversation.createMessage({ role: message.role, content: message.content.slice() }),
+      );
+    });
+
+    const toastId = toastManager.add({
+      title: Locale.Chat.Actions.SaveToPinnedToastContent,
+      actionProps: {
+        children: Locale.Chat.Actions.SaveToPinnedToastAction,
+        onClick: () => {
+          if (useChatStore.getState().currentSessionId === sessionId) {
+            onOpenSessionConfig();
+          }
+
+          toastManager.close(toastId);
+        },
+      },
+    });
+  };
+
+  const onResend = useCallback(
+    (message: Conversation.ReadonlyMessage) => {
+      setIsLoading(true);
+
+      chatActions
+        .retryMessage(sessionId, message.id)
+        .then((prepared) => {
+          if (!prepared) {
+            console.error("[Chat] failed to resend", message);
+          }
+        })
+        .catch((error) => {
+          toastManager.add({
+            title: error instanceof Error ? error.message : Locale.Memory.CompactFailed,
+          });
+        })
+        .finally(() => {
+          setIsLoading(false);
+        });
+
+      inputRef.current?.focus();
+    },
+    [sessionId, setIsLoading, inputRef],
+  );
+
+  const onContinueFrom = useCallback(
+    (id: string) => {
+      chatActions.continueFromNode(sessionId, id);
+      inputRef.current?.focus();
+    },
+    [sessionId, inputRef],
+  );
+
+  const onSpeech = useCallback(
+    async (text: string) => {
+      if (speechStatus) {
+        ttsPlayer.stop();
+        setSpeechStatus(false);
+      } else {
+        const api = new ClientApi(ServiceProvider.OpenAI);
+        const config = useAppConfig.getState();
+
+        ttsPlayer.init();
+
+        let audioBuffer: ArrayBuffer;
+        const { markdownToTxt } = require("markdown-to-txt");
+        const textContent = markdownToTxt(text);
+
+        if (config.ttsConfig.engine !== DEFAULT_TTS_ENGINE) {
+          const edgeVoiceName = useAccessStore.getState().edgeVoiceName();
+          const tts = new MsEdgeTTS();
+
+          await tts.setMetadata(edgeVoiceName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+          audioBuffer = await tts.toArrayBuffer(textContent);
+        } else {
+          audioBuffer = await api.llm.speech({
+            model: config.ttsConfig.model,
+            input: textContent,
+            voice: config.ttsConfig.voice,
+            speed: config.ttsConfig.speed,
+          });
+        }
+
+        setSpeechStatus(true);
+
+        ttsPlayer
+          .play(audioBuffer, () => {
+            setSpeechStatus(false);
+          })
+          .catch((e) => {
+            console.error("[OpenAI Speech]", e);
+            toastManager.add({ title: prettyObject(e) });
+            setSpeechStatus(false);
+          });
+      }
+    },
+    [speechStatus],
+  );
 
   const context: RenderMessage[] = session.mask.hideContext ? [] : session.pinnedInputs.slice();
 
@@ -619,7 +731,6 @@ function MessageList({
     retryableMessageIds.add(node.id);
 
     const response = conversation.node(node.id).sameLevelSuccessor?.value;
-
     if (response?.role === "assistant") {
       retryableMessageIds.add(response.id);
     }
@@ -694,92 +805,102 @@ function MessageList({
   }));
 
   return (
-    <div
-      className={layoutStyles.body}
-      ref={scrollRef}
-      onScroll={(e) => onChatBodyScroll(e.currentTarget)}
-      onWheel={userScrollHandlers.onWheel}
-      onTouchMove={userScrollHandlers.onTouchMove}
-      onTouchEnd={userScrollHandlers.onTouchEnd}
-      onPointerDown={userScrollHandlers.onPointerDown}
-      onKeyDown={userScrollHandlers.onKeyDown}
-      onKeyUp={userScrollHandlers.onKeyUp}
-      onMouseDown={() => inputRef.current?.blur()}
-      onTouchStart={() => inputRef.current?.blur()}
-    >
-      <div ref={contentRef}>
-        {messages.map((message, i) => {
-          const index = msgRenderIndex + i;
-          const isContext = index < context.length;
-          const stored = !isContext && !message.preview;
+    <>
+      <div
+        className={layoutStyles.body}
+        ref={scrollRef}
+        onScroll={(e) => onChatBodyScroll(e.currentTarget)}
+        onWheel={userScrollHandlers.onWheel}
+        onTouchMove={userScrollHandlers.onTouchMove}
+        onTouchEnd={userScrollHandlers.onTouchEnd}
+        onPointerDown={userScrollHandlers.onPointerDown}
+        onKeyDown={userScrollHandlers.onKeyDown}
+        onKeyUp={userScrollHandlers.onKeyUp}
+        onMouseDown={() => inputRef.current?.blur()}
+        onTouchStart={() => inputRef.current?.blur()}
+      >
+        <div ref={contentRef}>
+          {messages.map((message, i) => {
+            const index = msgRenderIndex + i;
+            const isContext = index < context.length;
+            const stored = !isContext && !message.preview;
 
-          return (
-            <MessageRow
-              key={message.id}
-              message={message}
-              config={config}
-              mask={session.mask}
-              actions={actions}
-              isContext={isContext}
-              isStored={stored}
-              showActions={
-                stored && index > 0 && !isMessageInStreamingTurn(conversation, message.id)
-              }
-              active={actionMessageId === message.id}
-              isCursorNode={stored && message.id === session.conversation.activeCursorId}
-              retryable={retryableMessageIds.has(message.id)}
-              defaultShow={i >= messages.length - 6}
-              speechStatus={speechStatus}
-              scrollRef={scrollRef}
-              setActionMessageId={setActionMessageId}
-            />
-          );
-        })}
+            return (
+              <MessageRow
+                key={message.id}
+                sessionId={sessionId}
+                message={message}
+                config={config}
+                mask={session.mask}
+                isContext={isContext}
+                isStored={stored}
+                showActions={
+                  stored && index > 0 && !isMessageInStreamingTurn(conversation, message.id)
+                }
+                active={actionMessageId === message.id}
+                isCursorNode={stored && message.id === session.conversation.activeCursorId}
+                retryable={retryableMessageIds.has(message.id)}
+                defaultShow={i >= messages.length - 6}
+                speechStatus={speechStatus}
+                scrollRef={scrollRef}
+                setActionMessageId={setActionMessageId}
+                onResend={onResend}
+                onSpeech={onSpeech}
+                onContinueFrom={onContinueFrom}
+                onViewNode={nodeModal.show}
+                onSelectBranch={branchSelectModal.show}
+                setUserInput={setUserInput}
+              />
+            );
+          })}
+        </div>
       </div>
-    </div>
+      <Modal {...nodeModal.modalProps}>
+        {nodeModal.data && (
+          <NodeViewerModal
+            sessionId={sessionId}
+            nodeId={nodeModal.data}
+            active={nodeModal.modalProps.open}
+            onPin={onPinMessage}
+          />
+        )}
+      </Modal>
+      <Modal {...branchSelectModal.modalProps}>
+        {branchSelectModal.data && (
+          <BranchSelectorModal
+            sessionId={sessionId}
+            parentId={branchSelectModal.data}
+            branchInputRef={inputRef}
+          />
+        )}
+      </Modal>
+    </>
   );
 }
 
-function ChatView() {
-  const chatStore = useChatStore(
-    useShallow((state) => ({
-      updateSession: state.updateSession,
-      newSession: state.newSession,
-      nextSession: state.nextSession,
-      forkSession: state.forkSession,
-      deleteSession: state.deleteSession,
-      onUserInput: state.onUserInput,
-      setLastInput: state.setLastInput,
-      deleteMessage: state.deleteMessage,
-      retryMessage: state.retryMessage,
-      continueFromNode: state.continueFromNode,
-    })),
-  );
-
+function ChatView({ sessionId }: { sessionId: string }) {
   const session = useChatStore(
     useShallow((state) => {
-      const { id, topic, mask } = state.sessions[state.currentSessionId];
-
+      const { id, topic, mask } = state.sessions[sessionId];
       return { id, topic, mask };
     }),
   );
   const messageCount = useChatStore(
-    (state) =>
-      Conversation(state.sessions[state.currentSessionId].conversation).projectActive().length,
+    (state) => Conversation(state.sessions[sessionId].conversation).projectActive().length,
   );
+
+  // Modal states
+  const sessionConfigModal = useModalState();
+  const exportModal = useModalState();
+  const editMessageModal = useModalState();
+  const shortcutsModal = useModalState();
+  const memoryModal = useModalState();
+  const imageModal = useModalState<{ src: string | Blob }>();
+
   const listRef = useRef<MessageListHandle>(null);
 
   const config = useAppConfig();
-
   const confirm = useConfirm();
-  const sessionConfig = useModalState();
-  const exporter = useModalState();
-  const editor = useModalState();
-  const { show: openShortcuts, ...shortcuts } = useModalState();
-  const nodeViewer = useModalState<string>();
-  const branchSelector = useModalState<string>();
-  const memory = useModalState();
-  const image = useModalState<{ src: string | Blob }>();
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [userInput, setUserInput] = useState(() => {
@@ -841,14 +962,12 @@ function ChatView() {
 
   // chat commands shortcuts
   const chatCommands = useChatCommand({
-    new: () => chatStore.newSession(),
+    new: () => chatActions.newSession(),
     newm: () => navigate(Path.NewChat),
-    prev: () => chatStore.nextSession(-1),
-    next: () => chatStore.nextSession(1),
-    fork: () => chatStore.forkSession(),
-    del: () => {
-      chatStore.deleteSession(useChatStore.getState().currentSessionId);
-    },
+    prev: () => chatActions.nextSession(-1),
+    next: () => chatActions.nextSession(1),
+    fork: () => chatActions.forkSession(),
+    del: () => chatActions.deleteSession(sessionId),
   });
 
   // only search prompts when user input is short
@@ -890,7 +1009,7 @@ function ChatView() {
 
     setIsLoading(true);
 
-    chatStore
+    chatActions
       .onUserInput(userInput, attachImages)
       .then(() => setIsLoading(false))
       .catch((error) => {
@@ -903,7 +1022,7 @@ function ChatView() {
       });
 
     setAttachImages([]);
-    chatStore.setLastInput(userInput);
+    chatActions.setLastInput(userInput);
     setUserInput("");
     setPromptHints([]);
 
@@ -933,7 +1052,7 @@ function ChatView() {
     }, 30);
   };
 
-  useSyncGlobalModelConfig(chatStore, session, config.modelConfig);
+  useSyncGlobalModelConfig(chatActions, session, config.modelConfig);
 
   // check if should send message
   const onInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -950,127 +1069,7 @@ function ChatView() {
       e.preventDefault();
     }
   };
-  const onPinMessage = (message: Conversation.ReadonlyMessage) => {
-    chatStore.updateSession(session.id, (session) => {
-      session.pinnedInputs.push(
-        Conversation.createMessage({ role: message.role, content: message.content.slice() }),
-      );
-    });
-
-    const toastId = toastManager.add({
-      title: Locale.Chat.Actions.SaveToPinnedToastContent,
-      actionProps: {
-        children: Locale.Chat.Actions.SaveToPinnedToastAction,
-        onClick: () => {
-          if (useChatStore.getState().currentSessionId === session.id) {
-            sessionConfig.show();
-          }
-
-          toastManager.close(toastId);
-        },
-      },
-    });
-  };
-
   const accessStore = useAccessStore();
-  const [speechStatus, setSpeechStatus] = useState(false);
-  const [speechLoading, setSpeechLoading] = useState(false);
-
-  const messageActions = useMemo<MessageActions>(
-    () => ({
-      onUserStop(messageId) {
-        const state = useChatStore.getState();
-        useChatControllerStore.getState().cancel(state.currentSessionId, messageId);
-      },
-
-      onDelete(msgId) {
-        const state = useChatStore.getState();
-        state.deleteMessage(state.currentSessionId, msgId);
-      },
-
-      onResend(message) {
-        const state = useChatStore.getState();
-
-        setIsLoading(true);
-
-        state
-          .retryMessage(state.currentSessionId, message.id)
-          .then((prepared) => {
-            setIsLoading(false);
-
-            if (!prepared) {
-              console.error("[Chat] failed to resend", message);
-            }
-          })
-          .catch((error) => {
-            setIsLoading(false);
-
-            toastManager.add({
-              title: error instanceof Error ? error.message : Locale.Memory.CompactFailed,
-            });
-          });
-
-        inputRef.current?.focus();
-      },
-
-      async openaiSpeech(text) {
-        if (speechStatus) {
-          ttsPlayer.stop();
-          setSpeechStatus(false);
-        } else {
-          const api = new ClientApi(ServiceProvider.OpenAI);
-          const config = useAppConfig.getState();
-
-          setSpeechLoading(true);
-          ttsPlayer.init();
-
-          let audioBuffer: ArrayBuffer;
-          const { markdownToTxt } = require("markdown-to-txt");
-          const textContent = markdownToTxt(text);
-
-          if (config.ttsConfig.engine !== DEFAULT_TTS_ENGINE) {
-            const edgeVoiceName = useAccessStore.getState().edgeVoiceName();
-            const tts = new MsEdgeTTS();
-
-            await tts.setMetadata(edgeVoiceName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-            audioBuffer = await tts.toArrayBuffer(textContent);
-          } else {
-            audioBuffer = await api.llm.speech({
-              model: config.ttsConfig.model,
-              input: textContent,
-              voice: config.ttsConfig.voice,
-              speed: config.ttsConfig.speed,
-            });
-          }
-
-          setSpeechStatus(true);
-
-          ttsPlayer
-            .play(audioBuffer, () => {
-              setSpeechStatus(false);
-            })
-            .catch((e) => {
-              console.error("[OpenAI Speech]", e);
-              toastManager.add({ title: prettyObject(e) });
-              setSpeechStatus(false);
-            })
-            .finally(() => setSpeechLoading(false));
-        }
-      },
-
-      setUserInput,
-      view: nodeViewer.show,
-      branch: branchSelector.show,
-
-      continueFrom(id) {
-        const state = useChatStore.getState();
-
-        state.continueFromNode(state.currentSessionId, id);
-        inputRef.current?.focus();
-      },
-    }),
-    [speechStatus, setUserInput, nodeViewer.show, branchSelector.show],
-  );
 
   const [clientConfig] = useState(getClientConfig);
 
@@ -1245,7 +1244,6 @@ function ChatView() {
   }
 
   // 快捷键 shortcut keys
-
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       // 打开新聊天 command + shift + o
@@ -1253,7 +1251,7 @@ function ChatView() {
         event.preventDefault();
 
         setTimeout(() => {
-          chatStore.newSession();
+          chatActions.newSession();
           navigate(Path.Chat);
         }, 10);
       }
@@ -1284,7 +1282,7 @@ function ChatView() {
       // 展示快捷键 command + /
       else if ((event.metaKey || event.ctrlKey) && event.key === "/") {
         event.preventDefault();
-        openShortcuts();
+        shortcutsModal.show();
       }
     };
 
@@ -1293,7 +1291,7 @@ function ChatView() {
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [chatStore, navigate, openShortcuts]);
+  }, [navigate, shortcutsModal.show]);
 
   const [showChatSidePanel, setShowChatSidePanel] = useState(false);
 
@@ -1317,7 +1315,7 @@ function ChatView() {
             <button
               type="button"
               className={clsx("window-header-main-title", styles["chat-body-main-title"])}
-              onClick={() => editor.show()}
+              onClick={() => editMessageModal.show()}
             >
               {!session.topic ? DEFAULT_TOPIC : session.topic}
             </button>
@@ -1330,7 +1328,7 @@ function ChatView() {
                   icon={<RenameIcon />}
                   title={Locale.Chat.EditMessage.Title}
                   aria={Locale.Chat.EditMessage.Title}
-                  onClick={() => editor.show()}
+                  onClick={() => editMessageModal.show()}
                 />
               </div>
             )}
@@ -1338,7 +1336,7 @@ function ChatView() {
               <IconButton
                 icon={<ExportIcon />}
                 title={Locale.Chat.Actions.Export}
-                onClick={() => exporter.show()}
+                onClick={() => exportModal.show()}
               />
             </div>
             {showMaxIcon && (
@@ -1355,18 +1353,24 @@ function ChatView() {
             )}
           </div>
 
-          <PinnedInputHint visible={!isAtBottom} onOpen={() => sessionConfig.show()} />
+          <PinnedInputHint
+            sessionId={sessionId}
+            visible={!isAtBottom}
+            onOpen={() => sessionConfigModal.show()}
+          />
         </div>
         <div className={styles["chat-main"]}>
           <div className={styles["chat-body-container"]}>
             <MessageList
               ref={listRef}
+              sessionId={sessionId}
               scroll={scroll}
               inputRef={inputRef}
               isLoading={isLoading}
+              setIsLoading={setIsLoading}
               userInput={userInput}
-              speechStatus={speechStatus}
-              actions={messageActions}
+              setUserInput={setUserInput}
+              onOpenSessionConfig={sessionConfigModal.show}
             />
 
             <div className={styles["chat-input-panel"]}>
@@ -1376,8 +1380,8 @@ function ChatView() {
                 uploadImage={uploadImage}
                 setAttachImages={setAttachImages}
                 setUploading={setUploading}
-                openSessionConfig={() => sessionConfig.show()}
-                openMemory={() => memory.show()}
+                openSessionConfig={() => sessionConfigModal.show()}
+                openMemory={() => memoryModal.show()}
                 scrollToBottom={() => listRef.current?.scrollToBottom()}
                 hitBottom={isAtBottom}
                 uploading={uploading}
@@ -1393,7 +1397,7 @@ function ChatView() {
                   setUserInput("/");
                   onSearch("");
                 }}
-                openShortcuts={openShortcuts}
+                openShortcuts={shortcutsModal.show}
                 setUserInput={setUserInput}
                 setShowChatSidePanel={setShowChatSidePanel}
               />
@@ -1469,45 +1473,28 @@ function ChatView() {
         </div>
       </div>
 
-      <Modal {...sessionConfig.modalProps}>
+      <Modal {...sessionConfigModal.modalProps}>
         <SessionConfigModal sessionId={session.id} />
       </Modal>
-      <Modal {...exporter.modalProps}>
+      <Modal {...exportModal.modalProps}>
         <ExportMessageModal
           sessionId={session.id}
-          active={exporter.modalProps.open}
-          onOpenImage={(src) => image.show({ src })}
+          active={exportModal.modalProps.open}
+          onOpenImage={(src) => imageModal.show({ src })}
         />
       </Modal>
-      <Modal {...editor.modalProps}>
-        <EditMessageModal sessionId={session.id} active={editor.modalProps.open} />
+      <Modal {...editMessageModal.modalProps}>
+        <EditMessageModal sessionId={session.id} active={editMessageModal.modalProps.open} />
       </Modal>
-      <Modal {...shortcuts.modalProps}>
+      <Modal {...shortcutsModal.modalProps}>
         <ShortcutKeyModal />
       </Modal>
-      <Modal {...nodeViewer.modalProps}>
-        {nodeViewer.data && (
-          <NodeViewerModal
-            sessionId={session.id}
-            nodeId={nodeViewer.data}
-            active={nodeViewer.modalProps.open}
-            onPin={onPinMessage}
-          />
-        )}
-      </Modal>
-      <Modal {...branchSelector.modalProps}>
-        {branchSelector.data && (
-          <BranchSelectorModal
-            sessionId={session.id}
-            parentId={branchSelector.data}
-            branchInputRef={inputRef}
-          />
-        )}
-      </Modal>
-      <Modal {...memory.modalProps}>
+      <Modal {...memoryModal.modalProps}>
         <GlobalMemoryModal sessionId={session.id} />
       </Modal>
-      <Modal {...image.modalProps}>{image.data && <ImageDialog {...image.data} />}</Modal>
+      <Modal {...imageModal.modalProps}>
+        {imageModal.data && <ImageDialog {...imageModal.data} />}
+      </Modal>
     </>
   );
 }
@@ -1515,5 +1502,5 @@ function ChatView() {
 export function Chat() {
   const sessionId = useChatStore((state) => state.currentSessionId);
 
-  return sessionId ? <ChatView key={sessionId} /> : null;
+  return sessionId ? <ChatView key={sessionId} sessionId={sessionId} /> : null;
 }

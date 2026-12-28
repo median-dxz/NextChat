@@ -10,7 +10,7 @@ import styles from "./home.module.scss";
 
 import { Path } from "../constant";
 import Locale from "../locales";
-import { useChatStore } from "../store";
+import { chatActions, useChatStore } from "../store";
 import { useMobileScreen } from "../utils";
 import { useConfirm } from "./overlay-confirm";
 
@@ -97,14 +97,8 @@ export function ChatItem(props: {
 }
 
 export function ChatList(props: { narrow?: boolean }) {
-  const [sessionIds, selectedId, selectSession, moveSession, deleteSession] = useChatStore(
-    useShallow((state) => [
-      state.sessionIds,
-      state.currentSessionId,
-      state.selectSession,
-      state.moveSession,
-      state.deleteSession,
-    ]),
+  const [sessionIds, selectedId] = useChatStore(
+    useShallow((state) => [state.sessionIds, state.currentSessionId]),
   );
 
   const confirm = useConfirm();
@@ -123,7 +117,7 @@ export function ChatList(props: { narrow?: boolean }) {
       return;
     }
 
-    moveSession(source.index, destination.index);
+    chatActions.moveSession(source.index, destination.index);
   };
 
   return (
@@ -139,7 +133,7 @@ export function ChatList(props: { narrow?: boolean }) {
                 selected={id === selectedId}
                 onClick={() => {
                   navigate(Path.Chat);
-                  selectSession(id);
+                  chatActions.selectSession(id);
                 }}
                 onDelete={async () => {
                   if (props.narrow || isMobileScreen) {
@@ -150,7 +144,7 @@ export function ChatList(props: { narrow?: boolean }) {
                     }
                   }
 
-                  deleteSession(id);
+                  chatActions.deleteSession(id);
                 }}
                 narrow={props.narrow}
               />

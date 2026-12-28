@@ -6,7 +6,7 @@ import { getAvailableClientsCount, isMcpEnabled } from "@/app/mcp/actions";
 
 import { Path, ServiceProvider } from "../../constant";
 import Locale from "../../locales";
-import { ModelType, useAppConfig, useChatStore, usePluginStore } from "../../store";
+import { chatActions, ModelType, useAppConfig, useChatStore, usePluginStore } from "../../store";
 import { useChatControllerStore } from "../../store/chat-controller";
 import type { ModelConfig } from "../../store/config";
 import { DalleQuality, DalleStyle, ModelSize } from "../../typing";
@@ -94,12 +94,6 @@ export function ChatActions(props: {
   const { setAttachImages, setUploading } = props;
   const config = useAppConfig();
   const navigate = useNavigate();
-  const chatStore = useChatStore(
-    useShallow(({ updateSession, setNextOutlineDelta }) => ({
-      updateSession,
-      setNextOutlineDelta,
-    })),
-  );
   const pluginStore = usePluginStore();
   const session = useChatStore(
     useShallow((state) => {
@@ -159,7 +153,7 @@ export function ChatActions(props: {
 
       const [model, providerName] = getModelProvider(s[0]);
 
-      chatStore.updateSession(session.id, (draft) => {
+      chatActions.updateSession(session.id, (draft) => {
         draft.mask.modelConfig.model = model as ModelType;
         draft.mask.modelConfig.providerName = providerName as ServiceProvider;
         draft.mask.syncGlobalConfig = false;
@@ -185,7 +179,7 @@ export function ChatActions(props: {
     selected: [current],
     items: options.map((value) => ({ title: value, value })),
     onSelection: ([value]: NonNullable<ModelConfig[K]>[]) => {
-      chatStore.updateSession(session.id, (draft) => {
+      chatActions.updateSession(session.id, (draft) => {
         draft.mask.modelConfig[field] = value;
       });
 
@@ -201,7 +195,7 @@ export function ChatActions(props: {
       value: item?.id,
     })),
     onSelection: (s: string[]) => {
-      chatStore.updateSession(session.id, (draft) => {
+      chatActions.updateSession(session.id, (draft) => {
         draft.mask.plugin = s as string[];
       });
     },
@@ -219,7 +213,7 @@ export function ChatActions(props: {
     }
   }, [showUploadImage, setAttachImages, setUploading]);
 
-  useEnsureAvailableModel(chatStore, config, session, models);
+  useEnsureAvailableModel(chatActions, config, session, models);
 
   return (
     <>
@@ -248,14 +242,14 @@ export function ChatActions(props: {
           )}
 
           <ActionButton
-            onClick={() => chatStore.setNextOutlineDelta(session.id, 1)}
+            onClick={() => chatActions.setNextOutlineDelta(session.id, 1)}
             text={Locale.Chat.InputActions.OutlineIn}
             icon={<span aria-hidden="true">↳+</span>}
             active={session.pendingOutlineDelta === 1}
             disabled={cursorLevel === undefined}
           />
           <ActionButton
-            onClick={() => chatStore.setNextOutlineDelta(session.id, -1)}
+            onClick={() => chatActions.setNextOutlineDelta(session.id, -1)}
             text={Locale.Chat.InputActions.OutlineOut}
             icon={<span aria-hidden="true">↰−</span>}
             active={session.pendingOutlineDelta === -1}

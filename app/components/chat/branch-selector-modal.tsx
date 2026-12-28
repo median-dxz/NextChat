@@ -3,7 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { DialogSurface } from "../modal";
 import BranchIcon from "../../icons/branch.svg";
 import Locale from "../../locales";
-import { useChatStore } from "../../store";
+import { chatActions, useChatStore } from "../../store";
 import { getMessageText } from "../../utils";
 import { Conversation } from "../../utils/conversation";
 import { IconButton } from "../button";
@@ -32,7 +32,7 @@ export function BranchSelectorModal({
     .map((branch) => branch.value)
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   const select = (branchRootId?: string) => {
-    useChatStore.getState().selectConversationBranch(sessionId, parent.id, branchRootId);
+    chatActions.selectConversationBranch(sessionId, parent.id, branchRootId);
   };
 
   return (
@@ -49,7 +49,7 @@ export function BranchSelectorModal({
           icon={<BranchIcon />}
           render={<Dialog.Close />}
           onClick={() => {
-            useChatStore.getState().startConversationBranch(sessionId, parent.id);
+            chatActions.startConversationBranch(sessionId, parent.id);
             setStarted(true);
           }}
         />,

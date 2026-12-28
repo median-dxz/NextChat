@@ -1,6 +1,6 @@
 import { toastManager } from "../overlay-toast";
 import { useLayoutEffect, useRef, useState } from "react";
-import { useChatStore } from "../../store/chat";
+import { chatActions, useChatStore } from "../../store/chat";
 import {
   ChatSessionEditor,
   ExcludedNodeEditError,
@@ -45,7 +45,7 @@ export function useSessionEditor(sessionId: string, active: boolean) {
   useLayoutEffect(() => {
     if (!active) return;
 
-    const lease = useChatStore.getState().beginSessionEdit(sessionId);
+    const lease = chatActions.beginSessionEdit(sessionId);
     const current: EditScope = { ...lease, summaryRequest: 0 };
 
     scope.current = current;
@@ -88,8 +88,7 @@ export function useSessionEditor(sessionId: string, active: boolean) {
     }
 
     try {
-      const store = useChatStore.getState();
-      const latest = store.sessions[sessionId];
+      const latest = useChatStore.getState().sessions[sessionId];
 
       if (!latest) {
         return false;
@@ -98,7 +97,7 @@ export function useSessionEditor(sessionId: string, active: boolean) {
       const result = current.editor.prepareCommit(latest, Date.now());
 
       if (result.topic !== latest.topic || result.conversation !== latest.conversation) {
-        store.updateSession(sessionId, () => ({ ...latest, ...result }));
+        chatActions.updateSession(sessionId, () => ({ ...latest, ...result }));
       }
 
       return true;
@@ -122,7 +121,7 @@ export function useSessionEditor(sessionId: string, active: boolean) {
     setGeneratingKinds(kind ? [kind] : ["segment", "checkpoint"]);
 
     try {
-      await useChatStore.getState().requestNodeSummary(
+      await chatActions.requestNodeSummary(
         session,
         nodeId,
         true,

@@ -11,7 +11,7 @@ import { ISSUE_URL } from "../constant";
 import Locale from "../locales";
 
 import { useSyncStore } from "../store/sync";
-import { useChatStore } from "../store/chat";
+import { chatActions } from "../store/chat";
 
 interface IErrorBoundaryState {
   hasError: boolean;
@@ -37,7 +37,7 @@ export class ErrorBoundary extends React.Component<any, IErrorBoundaryState> {
     try {
       useSyncStore.getState().export();
     } finally {
-      useChatStore.getState().clearAllData();
+      chatActions.clearAllData();
     }
   }
 

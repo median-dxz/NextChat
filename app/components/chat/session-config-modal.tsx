@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 import { Path } from "../../constant";
 import CopyIcon from "../../icons/copy.svg";
 import Locale from "../../locales";
-import { useChatStore } from "../../store";
+import { chatActions, useChatStore } from "../../store";
 import { useMaskStore } from "../../store/mask";
 import { Conversation } from "../../utils/conversation";
 import { IconButton } from "../button";
@@ -12,7 +12,6 @@ import { ContextPrompts, MaskConfig } from "../mask";
 export function SessionConfigModal({ sessionId }: { sessionId: string }) {
   const mask = useChatStore((state) => state.sessions[sessionId].mask);
   const pinnedInputs = useChatStore((state) => state.sessions[sessionId].pinnedInputs);
-  const updateSession = useChatStore((state) => state.updateSession);
   const maskStore = useMaskStore();
   const navigate = useNavigate();
 
@@ -45,14 +44,14 @@ export function SessionConfigModal({ sessionId }: { sessionId: string }) {
             context={pinnedInputs}
             createPrompt={Conversation.createMessage}
             updateContext={(updater) =>
-              updateSession(sessionId, (draft) => {
+              chatActions.updateSession(sessionId, (draft) => {
                 updater(draft.pinnedInputs);
               })
             }
           />
         }
         updateMask={(updater) => {
-          updateSession(sessionId, (draft) => {
+          chatActions.updateSession(sessionId, (draft) => {
             updater(draft.mask);
           });
         }}
