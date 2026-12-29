@@ -8,7 +8,7 @@ import PowerIcon from "@/app/icons/power.svg";
 import VoiceIcon from "@/app/icons/voice.svg";
 import VoiceOffIcon from "@/app/icons/voice-off.svg";
 import { AudioHandler } from "@/app/lib/audio";
-import { useAppConfig, useChatStore } from "@/app/store";
+import { chatActions, useAppConfig, useChatStore } from "@/app/store";
 import { uploadImage } from "@/app/utils/chat";
 import { Conversation } from "@/app/utils/conversation";
 
@@ -21,8 +21,7 @@ interface RealtimeChatProps {
 }
 
 export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeChatProps) {
-  const chatStore = useChatStore();
-  const session = chatStore.currentSession();
+  const sessionId = useChatStore((state) => state.currentSessionId);
   const config = useAppConfig();
   const [status, setStatus] = useState("");
   const [isRecording, setIsRecording] = useState(false);
@@ -45,15 +44,21 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
   const voice = config.realtimeConfig.voice;
 
   const handleConnect = async () => {
-    if (isConnecting) return;
+    if (isConnecting) {
+      return;
+    }
+
     if (!isConnected) {
       try {
         setIsConnecting(true);
+
         clientRef.current = azure
           ? new RTClient(new URL(azureEndpoint), { key: apiKey }, { deployment: azureDeployment })
           : new RTClient({ key: apiKey }, { model });
+
         const modalities: Modality[] = modality === "audio" ? ["text", "audio"] : ["text"];
         const turnDetection: TurnDetection = useVAD ? { type: "server_vad" } : null;
+
         await clientRef.current.configure({
           instructions: "",
           voice,
@@ -63,6 +68,7 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
           temperature,
           modalities,
         });
+
         startResponseListener();
 
         setIsConnected(true);
@@ -111,7 +117,9 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
   };
 
   const startResponseListener = async () => {
-    if (!clientRef.current) return;
+    if (!clientRef.current) {
+      return;
+    }
 
     try {
       for await (const serverEvent of clientRef.current.events()) {
@@ -131,19 +139,22 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
   const handleResponse = async (response: RTResponse) => {
     for await (const item of response) {
       if (item.type === "message" && item.role === "assistant") {
-        const botMessage = await chatStore.withConversationStructure(session.id, () => {
+        const botMessage = await chatActions.withConversationStructure(sessionId, () => {
           const message = Conversation.createNode({
             role: item.role,
             content: "",
             streaming: true,
           });
-          chatStore.updateSession(session.id, (draft) => {
-            draft.conversation = draft.conversation.insert(message);
+
+          chatActions.updateSession(sessionId, (draft) => {
+            draft.conversation.insert(message);
           });
+
           return message;
         });
         let messageContent = "";
         let hasAudio = false;
+
         try {
           for await (const content of item) {
             if (content.type === "text") {
@@ -158,34 +169,33 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
               };
               const audioTask = async () => {
                 audioHandlerRef.current?.startStreamingPlayback();
+
                 for await (const audio of content.audioChunks()) {
                   hasAudio = true;
                   audioHandlerRef.current?.playChunk(audio);
                 }
               };
+
               await Promise.all([textTask(), audioTask()]);
             }
-            chatStore.updateSession(session.id, (draft) => {
-              draft.conversation = draft.conversation.updateNodeData(botMessage.id, (message) => {
-                message.content = messageContent;
-              });
+
+            chatActions.updateNode(sessionId, botMessage.id, (message) => {
+              message.content = messageContent;
             });
           }
         } finally {
-          chatStore.updateSession(session.id, (draft) => {
-            draft.conversation = draft.conversation.updateNodeData(botMessage.id, (message) => {
-              message.streaming = false;
-            });
+          chatActions.updateNode(sessionId, botMessage.id, (message) => {
+            message.streaming = false;
           });
         }
+
         if (hasAudio) {
-          // upload audio get audio_url
+          // upload audio get audioUrl
           const blob = audioHandlerRef.current?.savePlayFile();
-          uploadImage(blob!).then((audio_url) => {
-            chatStore.updateSession(session.id, (draft) => {
-              draft.conversation = draft.conversation.updateNodeData(botMessage.id, (message) => {
-                message.audio_url = audio_url;
-              });
+
+          uploadImage(blob!).then((audioUrl) => {
+            chatActions.updateNode(sessionId, botMessage.id, (message) => {
+              message.audioUrl = audioUrl;
             });
           });
         }
@@ -195,26 +205,29 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
 
   const handleInputAudio = async (item: RTInputAudioItem) => {
     await item.waitForCompletion();
+
     if (item.transcription) {
-      const userMessage = await chatStore.withConversationStructure(session.id, () => {
+      const userMessage = await chatActions.withConversationStructure(sessionId, () => {
         const message = Conversation.createNode({ role: "user", content: item.transcription });
-        chatStore.updateSession(session.id, (draft) => {
-          draft.conversation = draft.conversation.insert(message);
+
+        chatActions.updateSession(sessionId, (draft) => {
+          draft.conversation.insert(message);
         });
+
         return message;
       });
-      // save input audio_url, and update session
+      // save input audioUrl, and update session
       const { audioStartMillis, audioEndMillis } = item;
-      // upload audio get audio_url
+      // upload audio get audioUrl
       const blob = audioHandlerRef.current?.saveRecordFile(audioStartMillis, audioEndMillis);
-      uploadImage(blob!).then((audio_url) => {
-        chatStore.updateSession(session.id, (draft) => {
-          draft.conversation = draft.conversation.updateNodeData(userMessage.id, (message) => {
-            message.audio_url = audio_url;
-          });
+
+      uploadImage(blob!).then((audioUrl) => {
+        chatActions.updateNode(sessionId, userMessage.id, (message) => {
+          message.audioUrl = audioUrl;
         });
       });
     }
+
     // stop streaming play after get input audio.
     audioHandlerRef.current?.stopStreamingPlayback();
   };
@@ -226,9 +239,11 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
           audioHandlerRef.current = new AudioHandler();
           await audioHandlerRef.current.initialize();
         }
+
         await audioHandlerRef.current.startRecording(async (chunk) => {
           await clientRef.current?.sendAudio(chunk);
         });
+
         setIsRecording(true);
       } catch (error) {
         console.error("Failed to start recording:", error);
@@ -236,11 +251,14 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
     } else if (audioHandlerRef.current) {
       try {
         audioHandlerRef.current.stopRecording();
+
         if (!useVAD) {
           const inputAudio = await clientRef.current?.commitAudio();
+
           await handleInputAudio(inputAudio!);
           await clientRef.current?.generateResponse();
         }
+
         setIsRecording(false);
       } catch (error) {
         console.error("Failed to stop recording:", error);
@@ -251,11 +269,15 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
   // The audio session intentionally owns a single mount/unmount lifecycle.
   useEffect(() => {
     // 防止重复初始化
-    if (initRef.current) return;
+    if (initRef.current) {
+      return;
+    }
+
     initRef.current = true;
 
     const initAudioHandler = async () => {
       const handler = new AudioHandler();
+
       await handler.initialize();
       audioHandlerRef.current = handler;
       await handleConnect();
@@ -271,6 +293,7 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
       if (isRecording) {
         toggleRecording();
       }
+
       audioHandlerRef.current?.close().catch(console.error);
       disconnect();
     };
@@ -285,8 +308,10 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
       const animationFrame = () => {
         if (audioHandlerRef.current) {
           const freqData = audioHandlerRef.current.getByteFrequencyData();
+
           setFrequencies(freqData);
         }
+
         animationFrameId = requestAnimationFrame(animationFrame);
       };
 
@@ -304,15 +329,18 @@ export function RealtimeChat({ onClose, onStartVoice, onPausedVoice }: RealtimeC
   useEffect(() => {
     clientRef.current?.configure({ voice });
   }, [voice]);
+
   useEffect(() => {
     clientRef.current?.configure({ temperature });
   }, [temperature]);
 
   const handleClose = async () => {
     onClose?.();
+
     if (isRecording) {
       await toggleRecording();
     }
+
     disconnect().catch(console.error);
   };
 

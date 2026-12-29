@@ -1,6 +1,6 @@
 import { toastManager } from "../overlay-toast";
 import { useLayoutEffect, useRef, useState } from "react";
-import { useChatStore } from "../../store/chat";
+import { chatActions, useChatStore } from "../../store/chat";
 import {
   ChatSessionEditor,
   ExcludedNodeEditError,
@@ -16,7 +16,7 @@ interface EditScope {
 }
 
 export function useSessionEditor(sessionId: string, active: boolean) {
-  const session = useChatStore((store) => store.sessions.find((item) => item.id === sessionId));
+  const session = useChatStore((store) => store.sessions[sessionId]);
   const [editor, setEditor] = useState<ChatSessionEditor>();
   const scope = useRef<EditScope | undefined>(undefined);
   const [generatingKinds, setGeneratingKinds] = useState<Conversation.SummaryKind[]>([]);
@@ -28,35 +28,43 @@ export function useSessionEditor(sessionId: string, active: boolean) {
 
   const readDraftSession = () => {
     const current = scope.current;
-    if (!current) return;
 
-    const latest = useChatStore.getState().sessions.find((item) => item.id === sessionId);
-    if (!latest) return;
+    if (!current) {
+      return;
+    }
 
-    const draft = current.editor.prepareCommit({
-      topic: latest.topic,
-      conversation: Conversation(latest),
-    });
+    const latest = useChatStore.getState().sessions[sessionId];
 
-    return { ...latest, ...draft.conversation.state, topic: draft.topic };
+    if (!latest) {
+      return;
+    }
+
+    return { ...latest, ...current.editor.prepareCommit(latest) };
   };
 
   useLayoutEffect(() => {
     if (!active) return;
-    const lease = useChatStore.getState().beginSessionEdit(sessionId);
+
+    const lease = chatActions.beginSessionEdit(sessionId);
     const current: EditScope = { ...lease, summaryRequest: 0 };
+
     scope.current = current;
     setEditor(current.editor);
+
     const release = () => {
       scope.current = undefined;
       current.release();
     };
+
     return release;
   }, [sessionId, active]);
 
   const dispatch = (command: ChatSessionEditorCommand) => {
     const current = scope.current;
-    if (!current) return;
+
+    if (!current) {
+      return;
+    }
 
     try {
       publish(current, current.editor.apply(command));
@@ -74,44 +82,63 @@ export function useSessionEditor(sessionId: string, active: boolean) {
 
   const save = () => {
     const current = scope.current;
-    if (!current) return false;
+
+    if (!current) {
+      return false;
+    }
 
     try {
-      useChatStore.getState().updateSession(sessionId, (latest) => {
-        const result = current.editor.prepareCommit(latest);
-        latest.topic = result.topic;
-        latest.conversation = result.conversation;
-      });
+      const latest = useChatStore.getState().sessions[sessionId];
+
+      if (!latest) {
+        return false;
+      }
+
+      const result = current.editor.prepareCommit(latest, Date.now());
+
+      if (result.topic !== latest.topic || result.conversation !== latest.conversation) {
+        chatActions.updateSession(sessionId, () => ({ ...latest, ...result }));
+      }
 
       return true;
     } catch (error) {
       toastManager.add({ title: error instanceof Error ? error.message : String(error) });
+
       return false;
     }
   };
 
   const generateSummary = async (nodeId: string, kind?: Conversation.SummaryKind) => {
     const current = scope.current;
-    if (!current || !session) return;
+
+    if (!current || !session) {
+      return;
+    }
 
     const request = ++current.summaryRequest;
     const active = () => scope.current === current && current.summaryRequest === request;
+
     setGeneratingKinds(kind ? [kind] : ["segment", "checkpoint"]);
 
     try {
-      await useChatStore.getState().requestNodeSummary(
+      await chatActions.requestNodeSummary(
         session,
         nodeId,
         true,
         kind,
         () => {
-          if (!active()) return;
+          if (!active()) {
+            return;
+          }
 
           const draft = readDraftSession();
-          return draft ? Conversation(draft) : undefined;
+
+          return draft ? Conversation(draft.conversation) : undefined;
         },
         (nodeId, kind, summary) => {
-          if (!active()) return;
+          if (!active()) {
+            return;
+          }
 
           publish(current, current.editor.apply({ type: "update-summary", nodeId, kind, summary }));
           setGeneratingKinds((kinds) => kinds.filter((item) => item !== kind));
@@ -122,13 +149,15 @@ export function useSessionEditor(sessionId: string, active: boolean) {
         toastManager.add({ title: error instanceof Error ? error.message : String(error) });
       }
     } finally {
-      if (active()) setGeneratingKinds([]);
+      if (active()) {
+        setGeneratingKinds([]);
+      }
     }
   };
 
   const view = editor
     ? {
-        draft: editor.state,
+        draft: { topic: editor.state.topic, conversation: Conversation(editor.state.conversation) },
         levelOptions: editor.levelOptions,
       }
     : {
@@ -144,6 +173,7 @@ export function useSessionEditor(sessionId: string, active: boolean) {
     save,
     generateSummary,
     generatingKinds,
+
     get active() {
       return scope.current !== undefined;
     },

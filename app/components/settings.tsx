@@ -138,6 +138,7 @@ function UserPromptModal({ onOpenPrompt }: { onOpenPrompt: (id: string) => void 
               title: "Empty Prompt",
               content: "Empty Prompt Content",
             });
+
             onOpenPrompt(promptId);
           }}
           icon={<AddIcon />}
@@ -242,11 +243,15 @@ function CheckButton() {
 
   async function check() {
     setCheckState("checking");
+
     const valid = await syncStore.check();
+
     setCheckState(valid ? "success" : "failed");
   }
 
-  if (!couldCheck) return null;
+  if (!couldCheck) {
+    return null;
+  }
 
   return (
     <IconButton
@@ -413,8 +418,8 @@ function SyncItems() {
   }, [syncStore]);
 
   const stateOverview = useMemo(() => {
-    const sessions = chatStore.sessions;
-    const messageCount = sessions.reduce((p, c) => p + c.messages.length, 0);
+    const sessions = Object.values(chatStore.sessions);
+    const messageCount = sessions.reduce((p, c) => p + Object.keys(c.conversation.nodes).length, 0);
 
     return {
       chat: sessions.length,
@@ -509,6 +514,7 @@ export function Settings() {
 
   function checkUpdate(force = false) {
     setCheckingUpdate(true);
+
     updateStore.getLatestVersion(force).then(() => {
       setCheckingUpdate(false);
     });
@@ -531,12 +537,14 @@ export function Settings() {
     subscription: updateStore.subscription,
   };
   const [loadingUsage, setLoadingUsage] = useState(false);
+
   function checkUsage(force = false) {
     if (shouldHideBalanceQuery) {
       return;
     }
 
     setLoadingUsage(true);
+
     updateStore.updateUsage(force).finally(() => {
       setLoadingUsage(false);
     });
@@ -553,11 +561,16 @@ export function Settings() {
   const customCount = promptStore.getUserPrompts().length ?? 0;
 
   const showUsage = accessStore.isAuthorized();
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       checkUpdate();
-      if (showUsage) checkUsage();
+
+      if (showUsage) {
+        checkUsage();
+      }
     });
+
     return () => window.clearTimeout(timer);
     // This startup check intentionally uses the initial store snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -575,13 +588,16 @@ export function Settings() {
         navigate(Path.Home);
       }
     };
+
     document.addEventListener("keydown", keydownEvent);
+
     return () => {
       document.removeEventListener("keydown", keydownEvent);
     };
   }, [navigate]);
 
   const [clientConfig] = useState(getClientConfig);
+
   useEffect(() => {
     if (clientConfig?.isApp) {
       // Force to set custom endpoint to true if it's app
@@ -592,6 +608,7 @@ export function Settings() {
     // This app-only setup uses the initial store snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
   const showAccessCode = enabledAccessControl && !clientConfig?.isApp;
 
   const accessCodeComponent = showAccessCode && (
@@ -1649,6 +1666,7 @@ export function Settings() {
             modelConfig={config.modelConfig}
             updateConfig={(updater) => {
               const modelConfig = { ...config.modelConfig };
+
               updater(modelConfig);
               config.update((config) => (config.modelConfig = modelConfig));
             }}
@@ -1660,6 +1678,7 @@ export function Settings() {
             realtimeConfig={config.realtimeConfig}
             updateConfig={(updater) => {
               const realtimeConfig = { ...config.realtimeConfig };
+
               updater(realtimeConfig);
               config.update((config) => (config.realtimeConfig = realtimeConfig));
             }}
@@ -1670,6 +1689,7 @@ export function Settings() {
             ttsConfig={config.ttsConfig}
             updateConfig={(updater) => {
               const ttsConfig = { ...config.ttsConfig };
+
               updater(ttsConfig);
               config.update((config) => (config.ttsConfig = ttsConfig));
             }}

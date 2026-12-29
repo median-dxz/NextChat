@@ -39,17 +39,22 @@ export function PreCode(props: { children?: React.ReactNode }) {
   const [mermaidCode, setMermaidCode] = useState("");
   const [htmlCode, setHtmlCode] = useState("");
   const { height } = useWindowSize();
-  const chatStore = useChatStore();
-  const session = chatStore.currentSession();
+  const mask = useChatStore((state) => state.sessions[state.currentSessionId]?.mask);
 
   const renderArtifacts = useDebouncedCallback(() => {
-    if (!ref.current) return;
+    if (!ref.current) {
+      return;
+    }
+
     const mermaidDom = ref.current.querySelector("code.language-mermaid");
+
     if (mermaidDom) {
       setMermaidCode((mermaidDom as HTMLElement).innerText);
     }
+
     const htmlDom = ref.current.querySelector("code.language-html");
     const refText = ref.current.querySelector("code")?.innerText;
+
     if (htmlDom) {
       setHtmlCode((htmlDom as HTMLElement).innerText);
     } else if (
@@ -62,20 +67,23 @@ export function PreCode(props: { children?: React.ReactNode }) {
   }, 600);
 
   const config = useAppConfig();
-  const enableArtifacts = session.mask?.enableArtifacts !== false && config.enableArtifacts;
+  const enableArtifacts = mask?.enableArtifacts !== false && config.enableArtifacts;
 
   //Wrap the paragraph for plain-text
   useEffect(() => {
     if (ref.current) {
       const codeElements = ref.current.querySelectorAll("code") as NodeListOf<HTMLElement>;
       const wrapLanguages = ["", "md", "markdown", "text", "txt", "plaintext", "tex", "latex"];
+
       codeElements.forEach((codeElement) => {
         let languageClass = codeElement.className.match(/language-(\w+)/);
         let name = languageClass ? languageClass[1] : "";
+
         if (wrapLanguages.includes(name)) {
           codeElement.style.whiteSpace = "pre-wrap";
         }
       });
+
       setTimeout(renderArtifacts, 1);
     }
   }, [renderArtifacts]);
@@ -118,10 +126,9 @@ export function PreCode(props: { children?: React.ReactNode }) {
 }
 
 function CustomCode(props: { children?: React.ReactNode; className?: string }) {
-  const chatStore = useChatStore();
-  const session = chatStore.currentSession();
+  const mask = useChatStore((state) => state.sessions[state.currentSessionId]?.mask);
   const config = useAppConfig();
-  const enableCodeFold = session.mask?.enableCodeFold !== false && config.enableCodeFold;
+  const enableCodeFold = mask?.enableCodeFold !== false && config.enableCodeFold;
 
   const ref = useRef<HTMLPreElement>(null);
   const [collapsed, setCollapsed] = useState(true);
@@ -130,6 +137,7 @@ function CustomCode(props: { children?: React.ReactNode; className?: string }) {
   useEffect(() => {
     if (ref.current) {
       const codeHeight = ref.current.scrollHeight;
+
       setShowToggle(codeHeight > 400);
       ref.current.scrollTop = ref.current.scrollHeight;
     }
@@ -151,8 +159,10 @@ function CustomCode(props: { children?: React.ReactNode; className?: string }) {
         </div>
       );
     }
+
     return null;
   };
+
   return (
     <>
       <code
@@ -173,6 +183,7 @@ function CustomCode(props: { children?: React.ReactNode; className?: string }) {
 
 function escapeBrackets(text: string) {
   const pattern = /(```[\s\S]*?```|`.*?`)|\\\[([\s\S]*?[^\\])\\\]|\\\((.*?)\\\)/g;
+
   return text.replace(pattern, (match, codeBlock, squareBracket, roundBracket) => {
     if (codeBlock) {
       return codeBlock;
@@ -181,6 +192,7 @@ function escapeBrackets(text: string) {
     } else if (roundBracket) {
       return `$${roundBracket}$`;
     }
+
     return match;
   });
 }
@@ -191,6 +203,7 @@ function tryWrapHtmlCode(text: string) {
   if (text.includes("```")) {
     return text;
   }
+
   return text
     .replace(
       /([`]*?)(\w*?)([\n\r]*?)(<!DOCTYPE html>)/g,
@@ -218,6 +231,7 @@ function MarkdownLink({ node: _node, href = "", target, ...anchorProps }: Markdo
       </figure>
     );
   }
+
   if (/\.(3gp|3g2|webm|ogv|mpeg|mp4|avi)$/.test(href)) {
     return (
       <video controls width="99.9%">
@@ -228,6 +242,7 @@ function MarkdownLink({ node: _node, href = "", target, ...anchorProps }: Markdo
 
   const isInternal = /^\/#/i.test(href);
   const linkTarget = isInternal ? "_self" : (target ?? "_blank");
+
   return <a {...anchorProps} href={href} target={linkTarget} />;
 }
 
@@ -273,6 +288,7 @@ function StreamingMarkdown({
   loading?: boolean;
 }) {
   const end = useEasedLength(content.length, streaming);
+
   if (loading) {
     return <LoadingIcon />;
   }
@@ -280,6 +296,7 @@ function StreamingMarkdown({
   // A UTF-16 slice must not leave a high surrogate at the end.
   const last = content.charCodeAt(end - 1);
   const length = last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+
   return <MarkdownContent content={content.slice(0, length)} />;
 }
 

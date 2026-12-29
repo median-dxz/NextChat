@@ -31,13 +31,22 @@ describe("conversation summary", () => {
       { id: "f", role: "assistant" },
     ]);
 
-    const first = Conversation(graph).summaries.plan("b").segment(segmentOptions)!;
-    const afterFirst = Conversation(graph).summaries.commitGenerated(first, "first")!;
+    const first = Conversation(graph).summaries.planner("b").segment(segmentOptions)!;
 
-    const summary = afterFirst.summaries.node("d");
-    const manual = summary.confirm("segment", generatedSummary([graph.messages[3]], "manual"));
-    const withSparseSegment = summary.update("segment", manual);
-    const next = withSparseSegment.summaries.plan("f").segment(segmentOptions)!;
+    const afterFirst = Conversation.mutate(graph, (t) =>
+      t.summaries
+        .node(first.target.nodeId)
+        .update(first.target.kind, t.summaries.generated(first, "first")),
+    );
+
+    const summary = Conversation(afterFirst).summaries.node("d");
+    const manual = summary.confirm("segment", generatedSummary([graph.nodes.d], "manual"));
+
+    const withSparseSegment = Conversation.mutate(afterFirst, (t) =>
+      t.summaries.node("d").update("segment", manual),
+    );
+
+    const next = Conversation(withSparseSegment).summaries.planner("f").segment(segmentOptions)!;
 
     expect(first.coverage.nodeIds).toEqual(["a", "b"]);
     expect(next.coverage.nodeIds).toEqual(["e", "f"]);
@@ -54,11 +63,17 @@ describe("conversation summary", () => {
     ]);
 
     const first = Conversation(graph)
-      .summaries.plan("f")
+      .summaries.planner("f")
       .segment({ ...segmentOptions, tokenTarget: 100_000, itemTarget: 6, inputBudget: 4 })!;
-    const afterFirst = Conversation(graph).summaries.commitGenerated(first, "first chunk")!;
-    const second = afterFirst.summaries
-      .plan("f")
+
+    const afterFirst = Conversation.mutate(graph, (t) =>
+      t.summaries
+        .node(first.target.nodeId)
+        .update(first.target.kind, t.summaries.generated(first, "first chunk")),
+    );
+
+    const second = Conversation(afterFirst)
+      .summaries.planner("f")
       .segment({ ...segmentOptions, tokenTarget: 100_000, itemTarget: 4, inputBudget: 4 })!;
 
     expect(first.coverage.nodeIds).toEqual(["a", "b"]);
@@ -73,10 +88,10 @@ describe("conversation summary", () => {
       { id: "b", role: "assistant" },
     ]);
 
-    expect(Conversation(graph).summaries.plan("a").segment(segmentOptions)).toBeUndefined();
+    expect(Conversation(graph).summaries.planner("a").segment(segmentOptions)).toBeUndefined();
     expect(
       Conversation(graph)
-        .summaries.plan("b")
+        .summaries.planner("b")
         .segment({
           ...segmentOptions,
           inputBudget: 1,
@@ -96,19 +111,23 @@ describe("conversation summary", () => {
       },
       { id: "b", role: "assistant" },
     ]);
-    graph.messages[1].nodeSummaries = {
-      segment: generatedSummary(graph.messages, "generated"),
+
+    graph.nodes.b.nodeSummaries = {
+      segment: generatedSummary(Conversation(graph).projectActive(), "generated"),
     };
-    const edited = Conversation(graph).updateNodeData("a", (node) => {
-      node.content = [
-        { type: "text", text: "edited" },
-        { type: "image_url", image_url: { url: "data:image/png;base64,edited" } },
-      ];
-    }).state;
+
+    const edited = Conversation.mutate(graph, (t) =>
+      t.node("a").update((node) => {
+        node.content = [
+          { type: "text", text: "edited" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,edited" } },
+        ];
+      }),
+    );
 
     expect(
       Conversation(edited)
-        .summaries.plan("b")
+        .summaries.planner("b")
         .segment({
           ...segmentOptions,
           tokenTarget: 100_000,
@@ -116,10 +135,12 @@ describe("conversation summary", () => {
     ).toEqual(expect.objectContaining({ target: expect.objectContaining({ nodeId: "b" }) }));
 
     const userEdited = structuredClone(edited);
-    userEdited.messages[1].nodeSummaries!.segment!.provenance = "user-edited";
+
+    userEdited.nodes.b.nodeSummaries!.segment!.provenance = "user-edited";
+
     expect(
       Conversation(userEdited)
-        .summaries.plan("b")
+        .summaries.planner("b")
         .segment({
           ...segmentOptions,
           tokenTarget: 100_000,
@@ -133,58 +154,73 @@ describe("conversation summary", () => {
       role: "user",
       activeBranchRootId: "branch-a",
     });
+
     const branchA = conversationNode({
       id: "branch-a",
       role: "assistant",
       parentId: root.id,
       outlineLevel: 2,
     });
+
     const branchB = conversationNode({
       id: "branch-b",
       role: "assistant",
       parentId: root.id,
       outlineLevel: 2,
     });
+
     const graph = conversationState([root, branchA, branchB], {
       activeCursorId: branchA.id,
     });
-    const plan = Conversation(graph).summaries.plan(branchA.id).segment(segmentOptions)!;
 
-    const switched = Conversation(graph).node(root.id).setBranch(branchB.id);
-    expect(switched.summaries.commitGenerated(plan, "late summary")).toBeUndefined();
+    const plan = Conversation(graph).summaries.planner(branchA.id).segment(segmentOptions)!;
+
+    const switched = Conversation(
+      Conversation.mutate(graph, (t) => t.node(root.id).setBranch(branchB.id)),
+    );
+
+    expect(switched.summaries.generated(plan, "late summary")).toBeUndefined();
     expect(switched.node(branchA.id).value.nodeSummaries).toBeUndefined();
 
-    const removed = Conversation(graph).node(branchA.id).remove();
-    expect(removed.summaries.commitGenerated(plan, "late summary")).toBeUndefined();
+    const removed = Conversation(Conversation.mutate(graph, (t) => t.node(branchA.id).remove()));
+
+    expect(removed.summaries.generated(plan, "late summary")).toBeUndefined();
     expect(removed.findNode(branchA.id)).toBeUndefined();
   });
 
   test("keeps Coverage inside one Outline Chain and uses only fresh background", () => {
     const root = conversationNode({ id: "1A", role: "user" });
+
     const branchUser = conversationNode({
       id: "2A",
       role: "user",
       parentId: root.id,
       outlineLevel: 2,
     });
+
     const branchAssistant = conversationNode({
       id: "2B",
       role: "assistant",
       parentId: branchUser.id,
       outlineLevel: 2,
     });
+
     root.activeBranchRootId = branchUser.id;
+
     const rootAssistant = conversationNode({
       id: "1B",
       role: "assistant",
       parentId: root.id,
     });
+
     const graph = conversationState([root, branchUser, branchAssistant, rootAssistant], {
       activeCursorId: rootAssistant.id,
     });
 
-    const deep = Conversation(graph).summaries.plan(branchAssistant.id).segment(segmentOptions)!;
-    const shallow = Conversation(graph).summaries.plan(rootAssistant.id).segment(segmentOptions)!;
+    const deep = Conversation(graph).summaries.planner(branchAssistant.id).segment(segmentOptions)!;
+    const shallow = Conversation(graph)
+      .summaries.planner(rootAssistant.id)
+      .segment(segmentOptions)!;
 
     expect(deep.coverage.nodeIds).toEqual(["2A", "2B"]);
     expect(deep.inputs.slice(0, -deep.coverage.nodeIds.length).map((item) => item.nodeId)).toEqual([
@@ -203,30 +239,43 @@ describe("conversation summary", () => {
       { id: "e", role: "user" },
       { id: "f", role: "assistant" },
     ]);
+
     for (const [start, end] of [
       [0, 1],
       [2, 3],
       [4, 5],
     ]) {
-      graph.messages[end].nodeSummaries = {
-        segment: generatedSummary(graph.messages.slice(start, end + 1), `segment ${end}`),
+      graph.nodes[Conversation(graph).projectActive()[end].id].nodeSummaries = {
+        segment: generatedSummary(
+          Conversation(graph)
+            .projectActive()
+            .slice(start, end + 1),
+          `segment ${end}`,
+        ),
       };
     }
+
     const first = Conversation(graph)
-      .summaries.plan("d")
+      .summaries.planner("d")
       .checkpoint({
         ...checkpointOptions,
         itemTarget: 2,
       })!;
-    graph.messages[3].nodeSummaries!.checkpoint = generatedSummary(
-      graph.messages.slice(0, 4),
+
+    graph.nodes.d.nodeSummaries!.checkpoint = generatedSummary(
+      Conversation(graph).projectActive().slice(0, 4),
       "checkpoint d",
     );
-    const extended = Conversation(graph).summaries.plan("f").checkpoint(checkpointOptions)!;
+
+    const extended = Conversation(graph).summaries.planner("f").checkpoint(checkpointOptions)!;
 
     expect(first.coverage.nodeIds).toEqual(["a", "b", "c", "d"]);
     expect(first.inputs.map((input) => input.kind)).toEqual(["segment", "segment"]);
-    expect(extended.coverage.nodeIds).toEqual(graph.messages.map((message) => message.id));
+    expect(extended.coverage.nodeIds).toEqual(
+      Conversation(graph)
+        .projectActive()
+        .map((message) => message.id),
+    );
     expect(extended.inputs.map((input) => input.kind)).toEqual(["checkpoint", "segment"]);
   });
 
@@ -238,13 +287,14 @@ describe("conversation summary", () => {
       { id: "a", role: "user" },
       { id: "b", role: "assistant" },
     ]);
-    graph.messages[1].nodeSummaries = {
-      segment: generatedSummary(graph.messages),
+
+    graph.nodes.b.nodeSummaries = {
+      segment: generatedSummary(Conversation(graph).projectActive()),
     };
 
     expect(
       Conversation(graph)
-        .summaries.plan("b")
+        .summaries.planner("b")
         .checkpoint({
           ...thresholds,
           inputBudget: 10_000,
@@ -259,31 +309,36 @@ describe("conversation summary", () => {
       { id: "c", role: "user" },
       { id: "d", role: "assistant" },
     ]);
-    graph.messages[3].nodeSummaries = {
-      segment: generatedSummary(graph.messages.slice(2)),
+
+    graph.nodes.d.nodeSummaries = {
+      segment: generatedSummary(Conversation(graph).projectActive().slice(2)),
     };
+
     const inputs = () =>
       Conversation(graph)
-        .summaries.plan("d")
+        .summaries.planner("d")
         .checkpoint(checkpointOptions)!
         .inputs.map((input) => `${input.kind}:${input.nodeId}`);
 
-    graph.messages[1].nodeSummaries = {
-      segment: { ...generatedSummary(graph.messages.slice(0, 2)), sourceDigest: "stale" },
+    graph.nodes.b.nodeSummaries = {
+      segment: {
+        ...generatedSummary(Conversation(graph).projectActive().slice(0, 2)),
+        sourceDigest: "stale",
+      },
     };
+
     expect(inputs()).toEqual(["raw:a", "raw:b", "segment:d"]);
 
-    graph.messages[1].nodeSummaries.segment = generatedSummary([
-      graph.messages[0],
-      graph.messages[3],
-    ]);
+    graph.nodes.b.nodeSummaries.segment = generatedSummary([graph.nodes.a, graph.nodes.d]);
+
     expect(inputs()).toEqual(["raw:a", "raw:b", "segment:d"]);
 
-    graph.messages[1].nodeSummaries.segment = generatedSummary(
-      [graph.messages[1]],
+    graph.nodes.b.nodeSummaries.segment = generatedSummary(
+      [graph.nodes.b],
       "segment b",
       "user-edited",
     );
+
     expect(inputs()).toEqual(["raw:a", "segment:b", "segment:d"]);
   });
 
@@ -292,13 +347,14 @@ describe("conversation summary", () => {
       { id: "a", role: "user" },
       { id: "b", role: "assistant" },
     ]);
-    graph.messages[1].nodeSummaries = {
-      segment: generatedSummary(graph.messages),
+
+    graph.nodes.b.nodeSummaries = {
+      segment: generatedSummary(Conversation(graph).projectActive()),
     };
 
     expect(
       Conversation(graph)
-        .summaries.plan("b")
+        .summaries.planner("b")
         .checkpoint({
           ...checkpointOptions,
           inputBudget: 1,
@@ -311,13 +367,18 @@ describe("conversation summary", () => {
       { id: "a", role: "user", content: "source" },
       { id: "b", role: "assistant" },
     ]);
-    graph.messages[1].nodeSummaries = {
-      segment: generatedSummary(graph.messages),
-      checkpoint: { ...generatedSummary(graph.messages), sourceDigest: "stale" },
+
+    graph.nodes.b.nodeSummaries = {
+      segment: generatedSummary(Conversation(graph).projectActive()),
+      checkpoint: {
+        ...generatedSummary(Conversation(graph).projectActive()),
+        sourceDigest: "stale",
+      },
     };
+
     const plan = (force = false) =>
       Conversation(graph)
-        .summaries.plan("b")
+        .summaries.planner("b")
         .checkpoint({
           ...checkpointOptions,
           itemTarget: 100,
@@ -331,7 +392,9 @@ describe("conversation summary", () => {
         }),
       }),
     );
-    graph.messages[1].nodeSummaries.checkpoint!.provenance = "user-edited";
+
+    graph.nodes.b.nodeSummaries.checkpoint!.provenance = "user-edited";
+
     expect(plan()).toBeUndefined();
     expect(plan(true)).toEqual(
       expect.objectContaining({

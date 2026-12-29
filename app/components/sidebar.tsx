@@ -21,7 +21,7 @@ import AutoIcon from "../icons/auto.svg";
 
 import Locale from "../locales";
 
-import { Theme, useAppConfig, useChatStore } from "../store";
+import { chatActions, Theme, useAppConfig, useChatStore } from "../store";
 
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -50,22 +50,21 @@ const ChatList = dynamic(async () => (await import("./chat-list")).ChatList, {
 });
 
 export function useHotKey() {
-  const chatStore = useChatStore();
-
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey) {
         if (e.key === "ArrowUp") {
-          chatStore.nextSession(-1);
+          chatActions.nextSession(-1);
         } else if (e.key === "ArrowDown") {
-          chatStore.nextSession(1);
+          chatActions.nextSession(1);
         }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
+
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 }
 
 export function useDragSideBar() {
@@ -90,15 +89,19 @@ export function useDragSideBar() {
     // Remembers the initial width each time the mouse is pressed
     startX.current = e.clientX;
     startDragWidth.current = config.sidebarWidth;
+
     const dragStartTime = Date.now();
 
     const handleDragMove = (e: MouseEvent) => {
       if (Date.now() < lastUpdateTime.current + 20) {
         return;
       }
+
       lastUpdateTime.current = Date.now();
+
       const d = e.clientX - startX.current;
       const nextWidth = limit(startDragWidth.current + d);
+
       config.update((config) => {
         if (nextWidth < MIN_SIDEBAR_WIDTH) {
           config.sidebarWidth = NARROW_SIDEBAR_WIDTH;
@@ -115,6 +118,7 @@ export function useDragSideBar() {
 
       // if user click the drag icon, should toggle the sidebar
       const shouldFireClick = Date.now() - dragStartTime < 300;
+
       if (shouldFireClick) {
         toggleSideBar();
       }
@@ -132,6 +136,7 @@ export function useDragSideBar() {
       ? NARROW_SIDEBAR_WIDTH
       : limit(config.sidebarWidth ?? DEFAULT_SIDEBAR_WIDTH);
     const sideBarWidth = isMobileScreen ? "100vw" : `${barWidth}px`;
+
     document.documentElement.style.setProperty("--sidebar-width", sideBarWidth);
   }, [config.sidebarWidth, isMobileScreen, shouldNarrow]);
 
@@ -150,6 +155,7 @@ export function SideBarContainer(props: {
   const isMobileScreen = useMobileScreen();
   const isIOSMobile = useMemo(() => isIOS() && isMobileScreen, [isMobileScreen]);
   const { children, className, onDragStart, shouldNarrow } = props;
+
   return (
     <div
       className={clsx(styles.sidebar, className, {
@@ -176,6 +182,7 @@ export function SideBarHeader(props: {
   shouldNarrow?: boolean;
 }) {
   const { title, subTitle, logo, children, shouldNarrow } = props;
+
   return (
     <Fragment>
       <div
@@ -202,6 +209,7 @@ export function SideBarBody(props: {
   onClick?: (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => void;
 }) {
   const { onClick, children } = props;
+
   return (
     <div className={styles["sidebar-body"]} onClick={onClick}>
       {children}
@@ -239,11 +247,11 @@ export function SideBar(props: { className?: string }) {
   };
 
   useHotKey();
+
   const { onDragStart, shouldNarrow } = useDragSideBar();
 
   const navigate = useNavigate();
   const config = useAppConfig();
-  const chatStore = useChatStore();
   const { select, dialogProps: selectorProps } = useSelector();
   const confirm = useConfirm();
 
@@ -252,6 +260,7 @@ export function SideBar(props: { className?: string }) {
   const nextTheme = () => {
     const themes = [Theme.Auto, Theme.Light, Theme.Dark];
     const next = themes[(themes.indexOf(theme) + 1) % themes.length];
+
     config.update((draft) => (draft.theme = next));
   };
 
@@ -259,9 +268,11 @@ export function SideBar(props: { className?: string }) {
     // 检查 MCP 是否启用
     const checkMcpStatus = async () => {
       const enabled = await isMcpEnabled();
+
       setMcpEnabled(enabled);
       console.log("[SideBar] MCP enabled:", enabled);
     };
+
     checkMcpStatus();
   }, []);
 
@@ -321,9 +332,10 @@ export function SideBar(props: { className?: string }) {
                 <IconButton
                   icon={<DeleteIcon />}
                   onClick={async () => {
-                    const sessionId = chatStore.currentSession().id;
-                    if (await confirm(Locale.Home.DeleteChat)) {
-                      chatStore.deleteSession(sessionId);
+                    const sessionId = useChatStore.getState().currentSessionId;
+
+                    if (sessionId && (await confirm(Locale.Home.DeleteChat))) {
+                      chatActions.deleteSession(sessionId);
                     }
                   }}
                 />
@@ -362,7 +374,7 @@ export function SideBar(props: { className?: string }) {
               text={shouldNarrow ? undefined : Locale.Home.NewChat}
               onClick={() => {
                 if (config.dontShowMaskSplashScreen) {
-                  chatStore.newSession();
+                  chatActions.newSession();
                   navigate(Path.Chat);
                 } else {
                   navigate(Path.NewChat);

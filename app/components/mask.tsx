@@ -49,7 +49,9 @@ import { Input, List, ListItem, Select } from "./ui-lib";
 function reorder<T>(list: T[], startIndex: number, endIndex: number): T[] {
   const result = [...list];
   const [removed] = result.splice(startIndex, 1);
+
   result.splice(endIndex, 0, removed);
+
   return result;
 }
 
@@ -73,10 +75,14 @@ export function MaskConfig(props: {
   const confirm = useConfirm();
 
   const updateConfig = (updater: (config: ModelConfig) => void) => {
-    if (props.readonly) return;
+    if (props.readonly) {
+      return;
+    }
 
     const config = { ...props.mask.modelConfig };
+
     updater(config);
+
     props.updateMask((mask) => {
       mask.modelConfig = config;
       // if user changed current session mask, it will disable auto sync
@@ -86,6 +92,7 @@ export function MaskConfig(props: {
 
   const copyMaskLink = () => {
     const maskLink = `${location.protocol}//${location.host}/#${Path.NewChat}?mask=${props.mask.id}`;
+
     copyToClipboard(maskLink);
   };
 
@@ -207,6 +214,7 @@ export function MaskConfig(props: {
               checked={props.mask.syncGlobalConfig}
               onChange={async (e) => {
                 const checked = e.currentTarget.checked;
+
                 if (checked && (await confirm(Locale.Mask.Config.Sync.Confirm))) {
                   props.updateMask((mask) => {
                     mask.syncGlobalConfig = checked;
@@ -230,12 +238,9 @@ export function MaskConfig(props: {
   );
 }
 
-function ContextPromptItem<T extends Conversation.SerializedMessage>(props: {
-  index: number;
-  prompt: T;
-  update: (prompt: T) => void;
-  remove: () => void;
-}) {
+function ContextPromptItem<
+  T extends Conversation.MessageInput & { id: string; updatedAt?: number },
+>(props: { index: number; prompt: T; update: (prompt: T) => void; remove: () => void }) {
   const [focusingInput, setFocusingInput] = useState(false);
 
   return (
@@ -251,7 +256,7 @@ function ContextPromptItem<T extends Conversation.SerializedMessage>(props: {
             onChange={(e) =>
               props.update({
                 ...props.prompt,
-                role: e.target.value as any,
+                role: e.target.value as Conversation.Role,
               })
             }
           >
@@ -278,7 +283,7 @@ function ContextPromptItem<T extends Conversation.SerializedMessage>(props: {
         onInput={(e) =>
           props.update({
             ...props.prompt,
-            content: e.currentTarget.value as any,
+            content: e.currentTarget.value,
           })
         }
       />
@@ -293,10 +298,12 @@ function ContextPromptItem<T extends Conversation.SerializedMessage>(props: {
   );
 }
 
-export function ContextPrompts<T extends Conversation.SerializedMessage>(props: {
+export function ContextPrompts<
+  T extends Conversation.MessageInput & { id: string; updatedAt?: number },
+>(props: {
   context: T[];
   updateContext: (updater: (context: T[]) => void) => void;
-  createPrompt: (input: Conversation.MessageInput & { date: string }) => T;
+  createPrompt: (input: Conversation.MessageInput) => T;
 }) {
   const context = props.context;
 
@@ -310,14 +317,19 @@ export function ContextPrompts<T extends Conversation.SerializedMessage>(props: 
 
   const updateContextPrompt = (i: number, prompt: T) => {
     props.updateContext((context) => {
-      const images = getMessageImages(context[i].content);
-      context[i] = prompt;
+      const previous = context[i];
+      const images = getMessageImages(previous.content);
+
+      context[i] = { ...prompt, updatedAt: Date.now() };
+
       if (images.length > 0) {
         const text = getMessageText(context[i].content);
         const newContext: MultimodalContent[] = [{ type: "text", text }];
+
         for (const img of images) {
           newContext.push({ type: "image_url", image_url: { url: img } });
         }
+
         context[i].content = newContext;
       }
     });
@@ -327,7 +339,9 @@ export function ContextPrompts<T extends Conversation.SerializedMessage>(props: 
     if (!result.destination) {
       return;
     }
+
     const newContext = reorder(context, result.source.index, result.destination.index);
+
     props.updateContext((context) => {
       context.splice(0, context.length, ...newContext);
     });
@@ -360,7 +374,6 @@ export function ContextPrompts<T extends Conversation.SerializedMessage>(props: 
                             props.createPrompt({
                               role: "user",
                               content: "",
-                              date: new Date().toLocaleString(),
                             }),
                             i + 1,
                           );
@@ -389,7 +402,6 @@ export function ContextPrompts<T extends Conversation.SerializedMessage>(props: 
                 props.createPrompt({
                   role: "user",
                   content: "",
-                  date: "",
                 }),
                 props.context.length,
               )
@@ -427,14 +439,17 @@ export function MaskPage() {
     readFromFile().then((content) => {
       try {
         const importMasks = JSON.parse(content);
+
         if (Array.isArray(importMasks)) {
           for (const mask of importMasks) {
             if (mask.name) {
               maskStore.create(mask);
             }
           }
+
           return;
         }
+
         //if the content is a single mask.
         if (importMasks.name) {
           maskStore.create(importMasks);
@@ -485,6 +500,7 @@ export function MaskPage() {
               value={filterLang ?? Locale.Settings.Lang.All}
               onChange={(e) => {
                 const value = e.currentTarget.value;
+
                 if (value === Locale.Settings.Lang.All) {
                   maskStore.setLanguage(undefined);
                 } else {
@@ -508,6 +524,7 @@ export function MaskPage() {
               text={Locale.Mask.Page.Create}
               onClick={() => {
                 const createdMask = maskStore.create();
+
                 editor.show({ id: createdMask.id });
               }}
             />
@@ -571,6 +588,7 @@ function MaskEditor({ id }: { id: string }) {
   const navigate = useNavigate();
   const editingMaskId = id;
   const editingMask = maskStore.get(id) ?? BUILTIN_MASK_STORE.get(id);
+
   return (
     <DialogSurface
       title={Locale.Mask.EditModal.Title(editingMask?.builtin)}
@@ -604,6 +622,7 @@ function MaskEditor({ id }: { id: string }) {
             updateContext={(updater) =>
               maskStore.updateMask(editingMaskId!, (mask) => {
                 const context = mask.context.slice();
+
                 updater(context);
                 mask.context = context;
               })

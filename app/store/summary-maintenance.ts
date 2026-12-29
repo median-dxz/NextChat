@@ -7,7 +7,8 @@ import type { SummaryMaintenancePlan } from "../utils/conversation/summary";
 import type { ModelConfig } from "./config";
 import { Mask } from "./mask";
 
-export interface SummaryMaintenanceSession extends Conversation.State {
+export interface SummaryMaintenanceSession {
+  conversation: Conversation.State;
   id: string;
   mask: Pick<Mask, "modelConfig" | "plugin">;
 }
@@ -23,10 +24,7 @@ type GenerationCommand = Omit<SummaryMaintenanceCommand, "sessionId">;
 
 export interface SummaryMaintenanceDependencies {
   getSession(sessionId: string): SummaryMaintenanceSession | undefined;
-  updateConversation(
-    sessionId: string,
-    updater: (conversation: Conversation.Api) => Conversation.Api | undefined,
-  ): void;
+  updateConversation(sessionId: string, updater: (conversation: Conversation.Editor) => void): void;
   createClient(providerName: ServiceProviderName): ClientApi;
   resolveDefaultModel(
     currentModel: string,
@@ -40,7 +38,7 @@ export interface SummaryMaintenance {
   generate(
     session: SummaryMaintenanceSession,
     command: GenerationCommand,
-    readConversation: () => Conversation.Api | undefined,
+    readConversation: () => Conversation.Reader | undefined,
     receive: (
       nodeId: string,
       kind: Conversation.SummaryKind,
@@ -64,13 +62,7 @@ async function requestSummary(
 ) {
   const content = await requestText(
     api,
-    messages.concat(
-      Conversation.createMessage({
-        role: "system",
-        content: summaryPrompt,
-        date: "",
-      }),
-    ),
+    messages.concat({ role: "system", content: summaryPrompt }),
     { ...modelConfig, model },
   );
 
@@ -89,16 +81,23 @@ export function createSummaryMaintenance(
   const run = async (
     session: SummaryMaintenanceSession,
     command: GenerationCommand,
-    readConversation: () => Conversation.Api | undefined,
-    receive: (plan: SummaryMaintenancePlan, content: string, source: Conversation.Api) => void,
+    readConversation: () => Conversation.Reader | undefined,
+    receive: (plan: SummaryMaintenancePlan, content: string, source: Conversation.Reader) => void,
   ) => {
     const conversation = readConversation();
-    if (!conversation) return;
+
+    if (!conversation) {
+      return;
+    }
 
     const target = conversation.findNode(command.targetNodeId)?.value;
-    if (!target || target.role !== "assistant") return;
+
+    if (!target || target.role !== "assistant") {
+      return;
+    }
 
     const modelConfig = session.mask.modelConfig;
+
     const inputBudget = getContextInputBudget(
       modelConfig.contextWindowTokens,
       modelConfig.max_tokens,
@@ -107,7 +106,7 @@ export function createSummaryMaintenance(
     const segmentPlan =
       command.onlyKind === "checkpoint"
         ? undefined
-        : conversation.summaries.plan(target.id).segment({
+        : conversation.summaries.planner(target.id).segment({
             tokenTarget: modelConfig.segmentTargetSourceTokens,
             itemTarget: modelConfig.segmentMaxSourceNodes,
             inputBudget,
@@ -129,22 +128,35 @@ export function createSummaryMaintenance(
         dependencies.summaryPrompt,
       );
 
-      if (!readConversation()) return;
+      if (!readConversation()) {
+        return;
+      }
+
       receive(segmentPlan, content, conversation);
     }
 
-    if (command.onlyKind === "segment") return;
+    if (command.onlyKind === "segment") {
+      return;
+    }
 
     const checkpointConversation = readConversation();
-    if (!checkpointConversation) return;
 
-    const checkpointPlan = checkpointConversation.summaries.plan(command.targetNodeId).checkpoint({
-      tokenTarget: modelConfig.checkpointMergeTargetTokens,
-      itemTarget: modelConfig.checkpointTargetSegments,
-      inputBudget,
-      force: command.force,
-    });
-    if (!checkpointPlan) return;
+    if (!checkpointConversation) {
+      return;
+    }
+
+    const checkpointPlan = checkpointConversation.summaries
+      .planner(command.targetNodeId)
+      .checkpoint({
+        tokenTarget: modelConfig.checkpointMergeTargetTokens,
+        itemTarget: modelConfig.checkpointTargetSegments,
+        inputBudget,
+        force: command.force,
+      });
+
+    if (!checkpointPlan) {
+      return;
+    }
 
     const content = await requestSummary(
       dependencies.createClient(providerName),
@@ -155,59 +167,78 @@ export function createSummaryMaintenance(
       dependencies.summaryPrompt,
     );
 
-    if (!readConversation()) return;
+    if (!readConversation()) {
+      return;
+    }
+
     receive(checkpointPlan, content, checkpointConversation);
   };
 
   return {
     maintain(command) {
       const initialSession = dependencies.getSession(command.sessionId);
-      const initialTarget = initialSession?.messages.find(
-        (node) => node.id === command.targetNodeId,
-      );
+      const initialTarget = initialSession?.conversation.nodes[command.targetNodeId];
+
       if (!initialSession || !initialTarget || initialTarget.role !== "assistant") {
         return Promise.resolve();
       }
 
-      const conversation = Conversation(initialSession);
-      let chainRoot = initialTarget;
+      const conversation = Conversation(initialSession.conversation);
+      let chainRoot = conversation.node(initialTarget.id).value;
+
       while (chainRoot.parentId) {
         const parent = conversation.findNode(chainRoot.parentId)?.value;
-        if (!parent || parent.outlineLevel !== chainRoot.outlineLevel) break;
+
+        if (!parent || parent.outlineLevel !== chainRoot.outlineLevel) {
+          break;
+        }
+
         chainRoot = parent;
       }
 
       // The lock follows the Outline Chain lifecycle, while plans stay free of scheduler metadata.
-      const jobKey = `${command.sessionId}:${chainRoot.id}`;
+      const jobKey = JSON.stringify([command.sessionId, chainRoot.id]);
       const pending = jobs.get(jobKey);
+
       if (pending?.targetNodeId === command.targetNodeId) {
         return pending.promise;
       }
 
       const previous = pending?.promise ?? Promise.resolve();
       let execution: Promise<void>;
+
       execution = previous
         .catch(() => undefined)
         .then(async () => {
           const session = dependencies.getSession(command.sessionId);
-          if (!session) return;
+
+          if (!session) {
+            return;
+          }
 
           await run(
             session,
             command,
             () => {
               const latest = dependencies.getSession(command.sessionId);
-              return latest ? Conversation(latest) : undefined;
+
+              return latest ? Conversation(latest.conversation) : undefined;
             },
             (plan, content) => {
-              dependencies.updateConversation(command.sessionId, (conversation) =>
-                conversation.summaries.commitGenerated(plan, content),
-              );
+              dependencies.updateConversation(command.sessionId, (conversation) => {
+                const summary = conversation.summaries.generated(plan, content);
+
+                if (summary) {
+                  conversation.summaries.node(plan.target.nodeId).update(plan.target.kind, summary);
+                }
+              });
             },
           );
         })
         .finally(() => {
-          if (jobs.get(jobKey)?.promise === execution) jobs.delete(jobKey);
+          if (jobs.get(jobKey)?.promise === execution) {
+            jobs.delete(jobKey);
+          }
         });
 
       jobs.set(jobKey, {
@@ -221,10 +252,12 @@ export function createSummaryMaintenance(
     generate(session, command, readConversation, receive) {
       return run(session, command, readConversation, (plan, content, source) => {
         // Draft generation keeps the request's source; background maintain validates the latest state.
-        const accepted = source.summaries.commitGenerated(plan, content);
-        if (!accepted) throw new Error("Summary generation does not match its request snapshot");
+        const summary = source.summaries.generated(plan, content);
 
-        const summary = accepted.node(plan.target.nodeId).value.nodeSummaries![plan.target.kind]!;
+        if (!summary) {
+          throw new Error("Summary generation does not match its request snapshot");
+        }
+
         receive(plan.target.nodeId, plan.target.kind, summary);
       });
     },

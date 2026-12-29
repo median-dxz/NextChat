@@ -1,46 +1,40 @@
 import { Conversation } from "../../app/utils/conversation";
+import type { ChatSession } from "../../app/store/chat-types";
 
-export function createInMemorySessionStore<T extends { id: string }>(initialSessions: T[]) {
+export function createInMemorySessionStore(initialSessions: ChatSession[]) {
   const sessions = new Map(
     initialSessions.map((session) => [session.id, structuredClone(session)]),
   );
+
+  function updateConversation(
+    sessionId: string,
+    updater: (conversation: Conversation.Editor) => void,
+  ) {
+    const current = sessions.get(sessionId)!;
+
+    sessions.set(sessionId, {
+      ...current,
+      conversation: Conversation.mutate(current.conversation, updater),
+    });
+  }
 
   return {
     getSession(sessionId: string) {
       return sessions.get(sessionId);
     },
-    mutateSession(sessionId: string, updater: (session: T) => void) {
-      const current = sessions.get(sessionId);
-      if (!current) return;
-      const draft = structuredClone(current);
-      updater(draft);
-      sessions.set(sessionId, draft);
-    },
-    updateSession(
+
+    updateConversation,
+
+    updateNode(
       sessionId: string,
-      updater: (session: T & { conversation: Conversation.Api }) => void | false,
+      nodeId: string,
+      updater: (draft: Conversation.NodeDraft) => void,
     ) {
-      const current = sessions.get(sessionId);
-      if (!current) return;
-      const draft = Object.assign(structuredClone(current), {
-        conversation: Conversation(current as T & Conversation.State),
-      });
-      if (updater(draft) === false) return;
-      const { conversation, ...session } = draft;
-      sessions.set(sessionId, {
-        ...session,
-        ...conversation.state,
-      } as unknown as T);
+      updateConversation(sessionId, (tree) => tree.findNode(nodeId)?.update(updater));
     },
-    updateConversation(
-      sessionId: string,
-      updater: (conversation: Conversation.Api) => Conversation.Api | undefined,
-    ) {
-      const current = sessions.get(sessionId);
-      if (!current) return;
-      const conversation = updater(Conversation(current as T & Conversation.State));
-      if (!conversation) return;
-      sessions.set(sessionId, { ...current, ...conversation.state });
+
+    updateSession(sessionId: string, updater: () => ChatSession) {
+      sessions.set(sessionId, updater());
     },
   };
 }

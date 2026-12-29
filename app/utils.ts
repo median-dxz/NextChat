@@ -3,7 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import { check } from "@tauri-apps/plugin-updater";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { Conversation } from "@/app/utils/conversation";
 
@@ -42,16 +42,19 @@ export async function copyToClipboard(text: string) {
     toastManager.add({ title: Locale.Copy.Success });
   } catch (error) {
     const textArea = document.createElement("textarea");
+
     textArea.value = text;
     document.body.appendChild(textArea);
     textArea.focus();
     textArea.select();
+
     try {
       document.execCommand("copy");
       toastManager.add({ title: Locale.Copy.Success });
     } catch (error) {
       toastManager.add({ title: Locale.Copy.Failed });
     }
+
     document.body.removeChild(textArea);
   }
 }
@@ -84,6 +87,7 @@ export async function downloadAs(text: string, filename: string) {
     }
   } else {
     const element = document.createElement("a");
+
     element.setAttribute("href", "data:text/plain;charset=utf-8," + encodeURIComponent(text));
     element.setAttribute("download", filename);
 
@@ -99,15 +103,18 @@ export async function downloadAs(text: string, filename: string) {
 export function readFromFile() {
   return new Promise<string>((res, rej) => {
     const fileInput = document.createElement("input");
+
     fileInput.type = "file";
     fileInput.accept = "application/json";
 
     fileInput.onchange = (event: any) => {
       const file = event.target.files[0];
       const fileReader = new FileReader();
+
       fileReader.onload = (e: any) => {
         res(e.target.result);
       };
+
       fileReader.onerror = (e) => rej(e);
       fileReader.readAsText(file);
     };
@@ -118,6 +125,7 @@ export function readFromFile() {
 
 export function isIOS() {
   const userAgent = navigator.userAgent.toLowerCase();
+
   return /iphone|ipad|ipod/.test(userAgent);
 }
 
@@ -146,10 +154,25 @@ export function useWindowSize() {
 }
 
 export const MOBILE_MAX_WIDTH = 600;
-export function useMobileScreen() {
-  const { width } = useWindowSize();
 
-  return width <= MOBILE_MAX_WIDTH;
+const mobileScreenQuery = `(max-width: ${MOBILE_MAX_WIDTH}px)`;
+
+function subscribeMobileScreen(onChange: () => void) {
+  const mql = window.matchMedia(mobileScreenQuery);
+
+  mql.addEventListener("change", onChange);
+
+  return () => {
+    mql.removeEventListener("change", onChange);
+  };
+}
+
+function getMobileScreenSnapshot() {
+  return window.matchMedia(mobileScreenQuery).matches;
+}
+
+export function useMobileScreen() {
+  return useSyncExternalStore(subscribeMobileScreen, getMobileScreenSnapshot, () => false);
 }
 
 export function isFirefox() {
@@ -172,6 +195,7 @@ function getDomContentWidth(dom: HTMLElement) {
   const style = window.getComputedStyle(dom);
   const paddingWidth = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
   const width = dom.clientWidth - paddingWidth;
+
   return width;
 }
 
@@ -196,15 +220,18 @@ function getOrCreateMeasureDom(id: string, init?: (dom: HTMLElement) => void) {
 
 export function autoGrowTextArea(dom: HTMLTextAreaElement) {
   const measureDom = getOrCreateMeasureDom("__measure");
+
   const singleLineDom = getOrCreateMeasureDom("__single_measure", (dom) => {
     dom.innerText = "TEXT_FOR_MEASURE";
   });
 
   const width = getDomContentWidth(dom);
+
   measureDom.style.width = width + "px";
   measureDom.innerText = dom.value !== "" ? dom.value : "1";
   measureDom.style.fontSize = dom.style.fontSize;
   measureDom.style.fontFamily = dom.style.fontFamily;
+
   const endWithEmptyLine = dom.value.endsWith("\n");
   const height = parseFloat(window.getComputedStyle(measureDom).height);
   const singleLineHeight = parseFloat(window.getComputedStyle(singleLineDom).height);
@@ -225,42 +252,51 @@ export function isMacOS(): boolean {
   if (typeof window !== "undefined") {
     let userAgent = window.navigator.userAgent.toLocaleLowerCase();
     const macintosh = /iphone|ipad|ipod|macintosh/.test(userAgent);
+
     return !!macintosh;
   }
+
   return false;
 }
 
-export function getMessageText(content: Conversation.Content) {
+export function getMessageText(content: Conversation.ReadonlyContent) {
   if (typeof content === "string") {
     return content;
   }
+
   for (const c of content) {
     if (c.type === "text") {
       return c.text ?? "";
     }
   }
+
   return "";
 }
 
-export function getMessageImages(content: Conversation.Content): string[] {
+export function getMessageImages(content: Conversation.ReadonlyContent): string[] {
   if (typeof content === "string") {
     return [];
   }
+
   const urls: string[] = [];
+
   for (const c of content) {
     if (c.type === "image_url") {
       urls.push(c.image_url?.url ?? "");
     }
   }
+
   return urls;
 }
 
 export function isVisionModel(model: string) {
   const visionModels = useAccessStore.getState().visionModels;
   const envVisionModels = visionModels?.split(",").map((m) => m.trim());
+
   if (envVisionModels?.includes(model)) {
     return true;
   }
+
   return (
     !EXCLUDE_VISION_MODEL_REGEXES.some((regex) => regex.test(model)) &&
     VISION_MODEL_REGEXES.some((regex) => regex.test(model))
@@ -273,6 +309,7 @@ export function isDalle3(model: string) {
 
 export function getTimeoutMSByModel(model: string) {
   model = model.toLowerCase();
+
   if (
     model.startsWith("dall-e") ||
     model.startsWith("dalle") ||
@@ -280,8 +317,10 @@ export function getTimeoutMSByModel(model: string) {
     model.startsWith("o3") ||
     model.includes("deepseek-r") ||
     model.includes("-thinking")
-  )
+  ) {
     return REQUEST_TIMEOUT_MS_FOR_THINKING;
+  }
+
   return REQUEST_TIMEOUT_MS;
 }
 
@@ -289,9 +328,11 @@ export function getModelSizes(model: string): ModelSize[] {
   if (isDalle3(model)) {
     return ["1024x1024", "1792x1024", "1024x1792"];
   }
+
   if (model.toLowerCase().includes("cogview")) {
     return ["1024x1024", "768x1344", "864x1152", "1344x768", "1152x864", "1440x720", "720x1440"];
   }
+
   return [];
 }
 
@@ -308,12 +349,15 @@ export function showPlugins(provider: ServiceProvider, model: string) {
   ) {
     return true;
   }
+
   if (provider == ServiceProvider.Anthropic && !model.includes("claude-2")) {
     return true;
   }
+
   if (provider == ServiceProvider.Google && !model.includes("vision")) {
     return true;
   }
+
   return false;
 }
 
@@ -321,6 +365,7 @@ export function fetch(url: string, options?: Record<string, unknown>): Promise<a
   if (window.__TAURI__) {
     return tauriStreamFetch(url, options);
   }
+
   return window.fetch(url, options);
 }
 
@@ -328,8 +373,10 @@ export function adapter(config: Record<string, unknown>) {
   const { baseURL, url, params, data: body, ...rest } = config;
   const path = baseURL ? `${baseURL}${url}` : url;
   const fetchUrl = params ? `${path}?${new URLSearchParams(params as any).toString()}` : path;
+
   return fetch(fetchUrl as string, { ...rest, body }).then((res) => {
     const { status, headers, statusText } = res;
+
     return res.text().then((data: string) => ({ status, statusText, headers, data }));
   });
 }
@@ -345,10 +392,13 @@ export function getOperationId(operation: { operationId?: string; method: string
 }
 
 export async function clientUpdate() {
-  if (!window.__TAURI__) return;
+  if (!window.__TAURI__) {
+    return;
+  }
 
   try {
     const update = await check();
+
     if (update?.available) {
       await update.downloadAndInstall();
       toastManager.add({ title: Locale.Settings.Update.Success });
@@ -361,8 +411,14 @@ export async function clientUpdate() {
 
 // https://gist.github.com/iwill/a83038623ba4fef6abb9efca87ae9ccb
 export function semverCompare(a: string, b: string) {
-  if (a.startsWith(b + "-")) return -1;
-  if (b.startsWith(a + "-")) return 1;
+  if (a.startsWith(b + "-")) {
+    return -1;
+  }
+
+  if (b.startsWith(a + "-")) {
+    return 1;
+  }
+
   return a.localeCompare(b, undefined, {
     numeric: true,
     sensitivity: "case",

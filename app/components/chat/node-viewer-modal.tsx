@@ -25,7 +25,7 @@ export function NodeViewerModal({
   active: boolean;
   nodeId: string;
 
-  onPin: (message: Conversation.Message) => void;
+  onPin: (message: Conversation.ReadonlyMessage) => void;
 }) {
   const {
     session,
@@ -36,7 +36,7 @@ export function NodeViewerModal({
     generateSummary: requestSummary,
     generatingKinds,
   } = useSessionEditor(sessionId, active);
-  const node = session?.messages.find((item) => item.id === nodeId);
+  const node = session?.conversation.nodes[nodeId];
   const draftNode = draft?.conversation.findNode(nodeId)?.value;
   const contentRef = useRef<HTMLTextAreaElement>(null);
   const [segmentOpen, setSegmentOpen] = useState(() => Boolean(node?.nodeSummaries?.segment));
@@ -48,14 +48,21 @@ export function NodeViewerModal({
   const hasCheckpoint = Boolean(draftNode?.nodeSummaries?.checkpoint?.content.trim());
 
   useEffect(() => {
-    if (hasSegment) setSegmentOpen(true);
+    if (hasSegment) {
+      setSegmentOpen(true);
+    }
   }, [hasSegment]);
 
   useEffect(() => {
-    if (hasCheckpoint) setCheckpointOpen(true);
+    if (hasCheckpoint) {
+      setCheckpointOpen(true);
+    }
   }, [hasCheckpoint]);
 
-  if (!session || !draft || !node || !draftNode) return null;
+  if (!session || !draft || !node || !draftNode) {
+    return null;
+  }
+
   const generating = generatingKinds.length > 0;
   const outlineLevelOptions = levelOptions(draftNode.id);
   const generateSummary = (kind: Conversation.SummaryKind) => requestSummary(draftNode.id, kind);
@@ -101,7 +108,9 @@ export function NodeViewerModal({
           render={
             <Dialog.Close
               onClick={(event) => {
-                if (!save()) event.preventBaseUIHandler();
+                if (!save()) {
+                  event.preventBaseUIHandler();
+                }
               }}
             />
           }
@@ -122,6 +131,7 @@ export function NodeViewerModal({
                 onChange={(event) => {
                   const level = Number(event.currentTarget.value);
                   const delta = level > draftNode.outlineLevel ? 1 : -1;
+
                   dispatch({
                     type: "shift-node-level",
                     nodeId: draftNode.id,
@@ -158,6 +168,7 @@ export function NodeViewerModal({
                 onBlur={() => setEditingProperty(undefined)}
                 onChange={(event) => {
                   const role = event.currentTarget.value as Conversation.Message["role"];
+
                   dispatch({ type: "set-node-role", nodeId: draftNode.id, role });
                 }}
               >
@@ -189,6 +200,7 @@ export function NodeViewerModal({
             disabled={generating}
             onChange={(event) => {
               const text = event.target.value;
+
               dispatch({ type: "set-node-text", nodeId: draftNode.id, text });
             }}
           />
@@ -218,6 +230,7 @@ export function NodeViewerModal({
                   disabled={generating}
                   onChange={(event) => {
                     const content = event.currentTarget.value;
+
                     dispatch({
                       type: "user-edit-summary",
                       nodeId: draftNode.id,

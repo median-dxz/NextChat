@@ -11,19 +11,11 @@ import {
 } from "../constant";
 import { getLang } from "../locales";
 import { getAllTools, isMcpEnabled } from "../mcp/actions";
-import { prettyObject } from "../utils/format";
 import { Conversation } from "../utils/conversation";
-import type { ModelConfig } from "./config";
-import { Mask } from "./mask";
+import { prettyObject } from "../utils/format";
 import { useChatControllerStore } from "./chat-controller";
-
-export interface ChatOrchestratorSession extends Conversation.State {
-  id: string;
-  pendingOutlineDelta?: -1 | 1;
-  pinnedInputs: Conversation.MessageInput[];
-  globalMemory: Conversation.GlobalMemory;
-  mask: Pick<Mask, "modelConfig" | "plugin">;
-}
+import type { ChatSession } from "./chat-types";
+import type { ModelConfig } from "./config";
 
 export type ChatRunCommand =
   | {
@@ -79,22 +71,18 @@ export interface ChatCompletionEffects {
 }
 
 export interface ChatOrchestratorDependencies {
-  withStructure<T>(sessionId: string, action: () => T | Promise<T>): Promise<T>;
-  getSession(sessionId: string): ChatOrchestratorSession | undefined;
-  updateSession(
+  withStructure<T>(sessionId: string, action: (session: ChatSession) => T | Promise<T>): Promise<T>;
+  getSession(sessionId: string): ChatSession | undefined;
+  updateSession(sessionId: string, updater: () => ChatSession): void;
+  updateNode(
     sessionId: string,
-    updater: (
-      session: Pick<ChatOrchestratorSession, "pendingOutlineDelta"> & {
-        conversation: Conversation.Api;
-      },
-    ) => void | false,
+    nodeId: string,
+    updater: (draft: Conversation.NodeDraft) => void,
   ): void;
   createClient(providerName: ServiceProviderName): ClientApi;
   resolveTools(pluginIds: string[]): ChatTools | undefined;
   completionEffects: ChatCompletionEffects;
 }
-
-type NodeUpdater = Parameters<Conversation.Api["updateNodeData"]>[1];
 
 export interface ChatOrchestrator {
   /** Starts a new chat run based on the provided command. */
@@ -125,18 +113,25 @@ function startProviderRun(
   let cancelRequested = false;
   let settled = false;
   let resolveCompletion!: (result: ProviderRunResult) => void;
+
   const completion = new Promise<ProviderRunResult>((resolve) => {
     resolveCompletion = resolve;
   });
+
   const settle = (result: ProviderRunResult) => {
-    if (settled) return;
+    if (settled) {
+      return;
+    }
+
     settled = true;
     resolveCompletion(result);
   };
 
   const whileRunning = <Args extends unknown[]>(callback?: (...args: Args) => void) => {
     return (...args: Args) => {
-      if (!settled) callback?.(...args);
+      if (!settled) {
+        callback?.(...args);
+      }
     };
   };
 
@@ -146,29 +141,44 @@ function startProviderRun(
       onUpdate: whileRunning(options.onUpdate),
       onBeforeTool: whileRunning(options.onBeforeTool),
       onAfterTool: whileRunning(options.onAfterTool),
+
       onFinish(message, response) {
-        if (settled) return;
+        if (settled) {
+          return;
+        }
+
         if (!response.ok) {
           settle({
             status: "failed",
             error: new Error(message || `Provider request failed (${response.status})`),
           });
+
           return;
         }
+
         options.onFinish?.(message, response);
         settle(cancelRequested ? { status: "cancelled" } : { status: "completed", message });
       },
+
       onError(error) {
-        if (settled) return;
+        if (settled) {
+          return;
+        }
+
         options.onError?.(error);
+
         settle(
           cancelRequested ? { status: "cancelled" } : { status: "failed", error: asError(error) },
         );
       },
+
       onController(nextController) {
         controller = nextController;
         options.onController?.(nextController);
-        if (cancelRequested) nextController.abort();
+
+        if (cancelRequested) {
+          nextController.abort();
+        }
       },
     });
 
@@ -183,11 +193,15 @@ function startProviderRun(
 
   return {
     cancel() {
-      if (settled) return;
+      if (settled) {
+        return;
+      }
+
       cancelRequested = true;
       controller?.abort();
       settle({ status: "cancelled" });
     },
+
     completion,
   };
 }
@@ -196,6 +210,7 @@ function fillTemplateWith(input: string, modelConfig: ModelConfig) {
   const cutoff = KnowledgeCutOffDate[modelConfig.model] ?? KnowledgeCutOffDate.default;
   const modelInfo = DEFAULT_MODELS.find((model) => model.name === modelConfig.model);
   const serviceProvider = modelInfo?.provider.providerName ?? ServiceProvider.OpenAI;
+
   const vars = {
     ServiceProvider: serviceProvider,
     cutoff,
@@ -204,56 +219,74 @@ function fillTemplateWith(input: string, modelConfig: ModelConfig) {
     lang: getLang(),
     input,
   };
+
   let output = modelConfig.template ?? DEFAULT_INPUT_TEMPLATE;
-  if (input.startsWith(output)) output = "";
-  if (!output.includes("{{input}}")) output += "\n{{input}}";
+
+  if (input.startsWith(output)) {
+    output = "";
+  }
+
+  if (!output.includes("{{input}}")) {
+    output += "\n{{input}}";
+  }
+
   Object.entries(vars).forEach(([name, value]) => {
     output = output.replace(new RegExp(`{{${name}}}`, "g"), value.toString());
   });
+
   return output;
 }
 
 async function getMcpSystemPrompt() {
   const tools = await getAllTools();
   let toolsText = "";
+
   tools.forEach((client) => {
-    if (!client.tools) return;
+    if (!client.tools) {
+      return;
+    }
+
     toolsText += MCP_TOOLS_TEMPLATE.replace("{{ clientId }}", client.clientId).replace(
       "{{ tools }}",
       client.tools.tools.map((tool: object) => JSON.stringify(tool, null, 2)).join("\n"),
     );
   });
+
   return MCP_SYSTEM_TEMPLATE.replace("{{ MCP_TOOLS }}", toolsText);
 }
 
-async function resolveSystemInputs(modelConfig: ModelConfig) {
+async function resolveSystemInputs(modelConfig: ModelConfig): Promise<Conversation.MessageInput[]> {
   const shouldInjectSystemPrompts =
     modelConfig.enableInjectSystemPrompts &&
     (modelConfig.model.startsWith("gpt-") || modelConfig.model.startsWith("chatgpt-"));
+
   const mcpEnabled = await isMcpEnabled();
   const mcpSystemPrompt = mcpEnabled ? await getMcpSystemPrompt() : "";
+
   if (shouldInjectSystemPrompts) {
     return [
-      Conversation.createMessage({
+      {
         role: "system",
         content:
           fillTemplateWith("", {
             ...modelConfig,
             template: DEFAULT_SYSTEM_TEMPLATE,
           }) + mcpSystemPrompt,
-      }),
+      },
     ];
   }
-  return mcpEnabled
-    ? [Conversation.createMessage({ role: "system", content: mcpSystemPrompt })]
-    : [];
+
+  return mcpEnabled ? [{ role: "system", content: mcpSystemPrompt }] : [];
 }
 
 function prepareInput(
   command: Extract<ChatRunCommand, { kind: "input" }>,
   modelConfig: ModelConfig,
 ) {
-  if (command.isMcpResponse) return command.content;
+  if (command.isMcpResponse) {
+    return command.content;
+  }
+
   if (command.attachImages?.length) {
     return [
       ...(command.content ? [{ type: "text" as const, text: command.content }] : []),
@@ -263,118 +296,130 @@ function prepareInput(
       })),
     ] satisfies MultimodalContent[];
   }
+
   return fillTemplateWith(command.content, modelConfig);
 }
 
 export function createChatOrchestrator(
   dependencies: ChatOrchestratorDependencies,
 ): ChatOrchestrator {
-  const updateNode = (sessionId: string, nodeId: string, updater: NodeUpdater) => {
-    dependencies.updateSession(sessionId, (session) => {
-      session.conversation = session.conversation.updateNodeData(nodeId, updater);
-    });
-  };
+  const { updateNode } = dependencies;
 
   return {
     async start(command) {
       const initialSession = dependencies.getSession(command.sessionId);
-      if (!initialSession) throw new Error("Chat session no longer exists");
+
+      if (!initialSession) {
+        throw new Error("Chat session no longer exists");
+      }
 
       const modelConfig = initialSession.mask.modelConfig;
       const systemInputs = await resolveSystemInputs(modelConfig);
 
       if (command.kind === "retry") {
         const currentSession = dependencies.getSession(command.sessionId);
-        if (!currentSession) throw new Error("Chat session no longer exists");
-        const current = Conversation(currentSession);
+
+        if (!currentSession) {
+          throw new Error("Chat session no longer exists");
+        }
+
+        const current = Conversation(currentSession.conversation);
         const target = current.node(command.sourceNodeId);
-        const source =
-          target.value.role === "assistant" && target.parent
-            ? current.node(target.parent.id)
-            : target;
-        const response = source.sameLevelSuccessor;
+        const source = target.value.role === "assistant" && target.parent ? target.parent : target;
+        const response = source.sameLevelSuccessor?.value;
+
         if (response?.role === "assistant") {
-          await useChatControllerStore.getState().cancel(response.id);
+          await useChatControllerStore.getState().cancel(command.sessionId, response.id);
         }
       }
 
-      const { session, assembly, committedUser, committedAssistant } =
-        await dependencies.withStructure(command.sessionId, () => {
-          const session = dependencies.getSession(command.sessionId);
-          if (!session) throw new Error("Chat session no longer exists");
+      const { session, assembly, userNodeId, assistantNodeId } = await dependencies.withStructure(
+        command.sessionId,
+        (session) => {
+          let userNodeId!: string;
+          let assistantNodeId!: string;
 
-          let conversation = Conversation(session);
-          let userNode: Conversation.Node;
-          let responseNode: Conversation.Node | undefined;
+          const conversation = Conversation.mutate(session.conversation, (tree) => {
+            let responseId: string | undefined;
 
-          if (command.kind === "retry") {
-            const target = conversation.node(command.sourceNodeId);
-            const source =
-              target.value.role === "assistant" && target.parent
-                ? conversation.node(target.parent.id)
-                : target;
-            const response = source.sameLevelSuccessor;
-            if (source.value.role !== "user") {
-              throw new Error("Retry requires a user message");
-            }
+            if (command.kind === "retry") {
+              const target = tree.node(command.sourceNodeId);
+              const source =
+                target.value.role === "assistant" && target.parent ? target.parent : target;
 
-            userNode = source.value;
-            if (response?.role === "assistant") {
-              responseNode = response;
-            }
-            conversation = conversation
-              .moveCursor(userNode.id)
-              .updateNodeData(userNode.id, (node) => {
+              if (source.value.role !== "user") {
+                throw new Error("Retry requires a user message");
+              }
+
+              userNodeId = source.value.id;
+              const successor = source.sameLevelSuccessor?.value;
+
+              if (successor?.role === "assistant") {
+                responseId = successor.id;
+              }
+
+              tree.moveCursor(userNodeId);
+
+              source.update((node) => {
                 node.isError = false;
               });
-          } else {
-            userNode = Conversation.createNode({
-              role: "user",
-              content: prepareInput(command, modelConfig),
-              isMcpResponse: command.isMcpResponse,
-            });
-
-            const activeCursorId = conversation.state.activeCursorId;
-            const cursor = activeCursorId ? conversation.node(activeCursorId).value : undefined;
-            const outlineDelta = session.pendingOutlineDelta ?? 0;
-
-            if (!cursor) {
-              conversation = conversation.insert(userNode);
-            } else if (outlineDelta === -1 && cursor.outlineLevel > 1) {
-              let target = cursor;
-              const targetLevel = target.outlineLevel - 1;
-              while (target.outlineLevel > targetLevel) {
-                target = conversation.node(target.parentId!).value;
-              }
-              conversation = conversation.moveCursor(target.id).insert(userNode);
-            } else if (outlineDelta === 1) {
-              conversation = conversation
-                .node(cursor.id)
-                .setBranch(userNode)
-                .moveCursor(userNode.id);
             } else {
-              conversation = conversation.insert(userNode);
-            }
-          }
+              const user = Conversation.createNode({
+                role: "user",
+                content: prepareInput(command, modelConfig),
+              });
 
-          const assistantNode = Conversation.createNode({
-            id: responseNode?.id,
-            role: "assistant",
-            streaming: true,
-            model: modelConfig.model,
+              userNodeId = user.id;
+              const cursor = tree.cursor;
+
+              if (cursor && session.pendingOutlineDelta === 1) {
+                cursor.setBranch(user);
+                tree.moveCursor(user.id);
+              } else {
+                if (cursor && session.pendingOutlineDelta === -1 && cursor.value.outlineLevel > 1) {
+                  let target = cursor;
+                  while (target.value.outlineLevel === cursor.value.outlineLevel) {
+                    target = target.parent!;
+                  }
+
+                  tree.moveCursor(target.value.id);
+                }
+
+                tree.insert(user);
+              }
+            }
+
+            type NodeUpdate = Conversation.MessageInput & Partial<Conversation.Node>;
+            const reply: NodeUpdate = {
+              role: "assistant" as const,
+              content: "",
+              streaming: true,
+              model: modelConfig.model,
+            };
+
+            if (responseId) {
+              tree.node(responseId).replace(reply, Date.now());
+              assistantNodeId = responseId;
+              tree.moveCursor(responseId);
+            } else {
+              const assistant = Conversation.createNode(reply);
+              assistantNodeId = assistant.id;
+
+              if (command.kind === "retry") {
+                tree.insertReply(assistant, userNodeId);
+              } else {
+                tree.insert(assistant);
+              }
+            }
           });
-          const globalMemoryInput =
-            session.globalMemory.enabled && session.globalMemory.content.trim()
-              ? Conversation.createMessage({
-                  role: "system",
-                  content: session.globalMemory.content,
-                  date: "",
-                })
-              : undefined;
-          const assembly = conversation.context.assemble({
+
+          const assembly = Conversation(conversation).context.assemble(userNodeId, {
             systemInputs,
             pinnedInputs: session.pinnedInputs,
-            globalMemoryInput,
+            globalMemoryInput:
+              session.globalMemory.enabled && session.globalMemory.content.trim()
+                ? { role: "system", content: session.globalMemory.content }
+                : undefined,
             budget: {
               contextWindowTokens: modelConfig.contextWindowTokens,
               requestedOutputTokens: modelConfig.max_tokens,
@@ -383,64 +428,18 @@ export function createChatOrchestrator(
             summaries: modelConfig.enableConversationSummaries ? "enabled" : "disabled",
           });
 
-          dependencies.updateSession(command.sessionId, (session) => {
-            if (command.kind === "retry") {
-              if (responseNode) {
-                conversation = Conversation({
-                  ...conversation.state,
-                  messages: conversation.state.messages.map((node) =>
-                    node.id === responseNode.id
-                      ? {
-                          ...assistantNode,
-                          parentId: responseNode.parentId,
-                          outlineLevel: responseNode.outlineLevel,
-                          activeBranchRootId: responseNode.activeBranchRootId,
-                        }
-                      : node,
-                  ),
-                });
-                conversation = conversation.moveCursor(responseNode.id);
-              } else {
-                conversation = conversation.insert(assistantNode);
-                const branches = conversation.node(userNode.id).branches;
-                if (branches.length > 0) {
-                  const branchIds = new Set(branches.map((branch) => branch.id));
-                  const activeBranchRootId = conversation.node(userNode.id).value
-                    .activeBranchRootId;
+          dependencies.updateSession(command.sessionId, () => ({
+            ...session,
+            conversation,
+            pendingOutlineDelta: command.kind === "retry" ? session.pendingOutlineDelta : undefined,
+          }));
 
-                  conversation = Conversation({
-                    ...conversation.state,
-                    messages: conversation.state.messages.map((node) => {
-                      if (node.id === userNode.id) {
-                        return { ...node, activeBranchRootId: undefined };
-                      }
-                      if (node.id === assistantNode.id) {
-                        return { ...node, activeBranchRootId };
-                      }
-                      if (branchIds.has(node.id)) {
-                        return { ...node, parentId: assistantNode.id };
-                      }
-                      return node;
-                    }),
-                  });
-                }
-              }
-            } else {
-              conversation = conversation.insert(assistantNode);
-            }
-
-            session.conversation = conversation;
-            if (command.kind === "input") {
-              session.pendingOutlineDelta = undefined;
-            }
-          });
-
-          const committedUser = conversation.node(userNode.id).value;
-          const committedAssistant = conversation.node(assistantNode.id).value;
-          return { session, assembly, committedUser, committedAssistant };
-        });
+          return { session, assembly, userNodeId, assistantNodeId };
+        },
+      );
 
       const api = dependencies.createClient(modelConfig.providerName);
+
       const providerRun = startProviderRun(api, {
         messages: assembly.messages,
         config: {
@@ -456,21 +455,25 @@ export function createChatOrchestrator(
           style: modelConfig.style,
         },
         tools: dependencies.resolveTools(session.mask.plugin ?? []),
+
         onUpdate({ content, reasoning, reasoningDurationMs }) {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
+          updateNode(command.sessionId, assistantNodeId, (node) => {
             node.content = content;
             node.reasoning = reasoning;
             node.reasoningDurationMs = reasoningDurationMs;
           });
         },
+
         onBeforeTool(tool: Conversation.MessageTool) {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
+          updateNode(command.sessionId, assistantNodeId, (node) => {
             node.tools.push(tool);
           });
         },
+
         onAfterTool(tool: Conversation.MessageTool) {
-          updateNode(command.sessionId, committedAssistant.id, (node) => {
+          updateNode(command.sessionId, assistantNodeId, (node) => {
             const index = node.tools.findIndex((item) => item.id === tool.id);
+
             if (index >= 0) {
               node.tools[index] = { ...tool };
             }
@@ -480,8 +483,8 @@ export function createChatOrchestrator(
 
       const toChatRunResult = (result: ProviderRunResult): ChatRunResult => ({
         sessionId: command.sessionId,
-        userNodeId: committedUser.id,
-        assistantNodeId: committedAssistant.id,
+        userNodeId,
+        assistantNodeId,
         ...(result.status === "failed"
           ? { status: result.status, error: result.error }
           : { status: result.status }),
@@ -493,14 +496,15 @@ export function createChatOrchestrator(
           return toChatRunResult({ status: "cancelled" });
         }
 
-        updateNode(command.sessionId, committedAssistant.id, (node) => {
+        updateNode(command.sessionId, assistantNodeId, (node) => {
           node.streaming = false;
+
           if (providerResult.status === "completed") {
             node.content = providerResult.message;
-            node.date = new Date().toLocaleString();
           } else if (providerResult.status === "failed") {
             node.content +=
               "\n\n" + prettyObject({ error: true, message: providerResult.error.message });
+
             node.isError = true;
           }
         });
@@ -509,8 +513,8 @@ export function createChatOrchestrator(
           try {
             dependencies.completionEffects.dispatch({
               sessionId: command.sessionId,
-              userNodeId: committedUser.id,
-              assistantNodeId: committedAssistant.id,
+              userNodeId,
+              assistantNodeId,
             });
           } catch (error) {
             console.error("[Chat Completion Effects]", error);
@@ -522,17 +526,19 @@ export function createChatOrchestrator(
 
       const handle: ChatRunHandle = {
         sessionId: command.sessionId,
-        userNodeId: committedUser.id,
-        assistantNodeId: committedAssistant.id,
+        userNodeId,
+        assistantNodeId,
         cancel: () => providerRun.cancel(),
         completion,
       };
+
       const release = useChatControllerStore
         .getState()
-        .register(committedAssistant.id, async () => {
+        .register(command.sessionId, assistantNodeId, async () => {
           handle.cancel();
           await handle.completion;
         });
+
       return handle;
     },
   };

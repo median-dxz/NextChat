@@ -3,7 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { DialogSurface } from "../modal";
 import BranchIcon from "../../icons/branch.svg";
 import Locale from "../../locales";
-import { useChatStore } from "../../store";
+import { chatActions, useChatStore } from "../../store";
 import { getMessageText } from "../../utils";
 import { Conversation } from "../../utils/conversation";
 import { IconButton } from "../button";
@@ -20,14 +20,19 @@ export function BranchSelectorModal({
   branchInputRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const [started, setStarted] = useState(false);
-  const chatStore = useChatStore();
-  const session = chatStore.sessions.find((item) => item.id === sessionId)!;
-  const parentNode = Conversation(session).findNode(parentId);
-  if (!parentNode) return null;
+  const tree = useChatStore((state) => state.sessions[sessionId].conversation);
+  const parentNode = Conversation(tree).findNode(parentId);
+
+  if (!parentNode) {
+    return null;
+  }
+
   const parent = parentNode.value;
-  const branches = parentNode.branches;
+  const branches = parentNode.branches
+    .map((branch) => branch.value)
+    .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   const select = (branchRootId?: string) => {
-    chatStore.selectConversationBranch(session.id, parent.id, branchRootId);
+    chatActions.selectConversationBranch(sessionId, parent.id, branchRootId);
   };
 
   return (
@@ -44,7 +49,7 @@ export function BranchSelectorModal({
           icon={<BranchIcon />}
           render={<Dialog.Close />}
           onClick={() => {
-            chatStore.startConversationBranch(session.id, parent.id);
+            chatActions.startConversationBranch(sessionId, parent.id);
             setStarted(true);
           }}
         />,

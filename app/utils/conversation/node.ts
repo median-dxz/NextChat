@@ -1,9 +1,11 @@
+import { current, isDraft, type Immutable } from "immer";
 import { nanoid } from "nanoid";
 
 import type { ModelType } from "@/app/store/config";
 import { hash } from "../hmac";
 
 export const roles = ["system", "user", "assistant"] as const;
+
 export type Role = (typeof roles)[number];
 
 export type ContentPart =
@@ -16,6 +18,15 @@ export interface MessageInput {
   content: Content;
 }
 
+export function toMessageInput({ role, content }: MessageInput): MessageInput {
+  if (typeof content === "string") {
+    return { role, content };
+  }
+
+  // Summary planning can also read an active draft. Requests own their mutable parts.
+  return { role, content: structuredClone(isDraft(content) ? current(content) : content) };
+}
+
 export interface MessageTool {
   id: string;
   index?: number;
@@ -26,28 +37,23 @@ export interface MessageTool {
   errorMsg?: string;
 }
 
-export interface SerializedMessage extends MessageInput {
-  date: string;
-  reasoning?: string;
-  reasoningDurationMs?: number;
-  isError?: boolean;
+export interface Message extends MessageInput {
   id: string;
-  model?: ModelType;
-  tools?: MessageTool[];
-  audio_url?: string;
-  isMcpResponse?: boolean;
-}
-
-export interface Message extends SerializedMessage {
+  createdAt: number;
+  updatedAt?: number;
   streaming: boolean;
   isError: boolean;
   reasoning: string;
+  reasoningDurationMs?: number;
   tools: MessageTool[];
-  isMcpResponse: boolean;
+  model?: ModelType;
+  audioUrl?: string;
 }
 
 export type SummaryKind = "segment" | "checkpoint";
+
 export type SummaryProvenance = "generated" | "user-edited";
+
 export type SummaryFreshness = "fresh" | "stale";
 
 export interface Summary {
@@ -64,13 +70,14 @@ export interface Node extends Message {
   nodeSummaries?: Partial<Record<SummaryKind, Summary>>;
 }
 
-export type SerializedNode = SerializedMessage &
-  Pick<Node, "parentId" | "outlineLevel" | "activeBranchRootId" | "nodeSummaries">;
+export type ReadonlyNode = Immutable<Node>;
 
-// This is an explicit mutation capability list: new Message fields are read-only until opted in.
+export type ReadonlyMessage = Immutable<Message>;
+
+export type ReadonlyContent = Immutable<Content>;
+
 export type NodeDraft = Pick<
   Message,
-  | "date"
   | "role"
   | "content"
   | "reasoning"
@@ -79,73 +86,43 @@ export type NodeDraft = Pick<
   | "isError"
   | "model"
   | "tools"
-  | "audio_url"
-  | "isMcpResponse"
+  | "audioUrl"
 >;
 
-export function createSerializedMessage(override: Partial<SerializedMessage>): SerializedMessage {
+export function createMessage(input: Partial<Message>): Message {
   return {
-    date: new Date().toLocaleString(),
-    role: "user",
-    content: "",
-    ...override,
-    id: override.id ?? nanoid(),
+    id: input.id ?? nanoid(),
+    role: input.role ?? "user",
+    content: input.content ?? "",
+    createdAt: input.createdAt ?? Date.now(),
+    updatedAt: input.updatedAt,
+    streaming: input.streaming ?? false,
+    isError: input.isError ?? false,
+    reasoning: input.reasoning ?? "",
+    reasoningDurationMs: input.reasoningDurationMs,
+    tools: input.tools ?? [],
+    model: input.model,
+    audioUrl: input.audioUrl,
   };
 }
 
-export function createMessage(override: Partial<Message>): Message {
+export function createNode(input: Partial<Node>): Node {
   return {
-    ...createSerializedMessage(override),
-    streaming: override.streaming ?? false,
-    isError: override.isError ?? false,
-    reasoning: override.reasoning ?? "",
-    tools: override.tools ?? [],
-    isMcpResponse: override.isMcpResponse ?? false,
+    ...createMessage(input),
+    parentId: input.parentId,
+    outlineLevel: input.outlineLevel ?? 1,
+    activeBranchRootId: input.activeBranchRootId,
+    nodeSummaries: input.nodeSummaries,
   };
-}
-
-export function createNode(override: Partial<Node>): Node {
-  // 在 createMessage 内本来就会展开 override，不需要再显式覆盖 Node 的独有字段
-  return { outlineLevel: 1, ...createMessage(override) };
-}
-
-export function serializeMessage(message: Message): SerializedMessage {
-  return {
-    id: message.id,
-    date: message.date,
-    role: message.role,
-    content: message.content,
-    reasoning: message.reasoning,
-    reasoningDurationMs: message.reasoningDurationMs,
-    isError: message.isError,
-    model: message.model,
-    tools: message.tools,
-    audio_url: message.audio_url,
-    isMcpResponse: message.isMcpResponse,
-  };
-}
-
-export function serializeNode(node: Node): SerializedNode {
-  return {
-    ...serializeMessage(node),
-    parentId: node.parentId,
-    outlineLevel: node.outlineLevel,
-    activeBranchRootId: node.activeBranchRootId,
-    nodeSummaries: node.nodeSummaries,
-  };
-}
-
-export function deserializeMessage(data: SerializedMessage): Message {
-  return createMessage({ ...data, streaming: false });
-}
-
-export function deserializeNode(data: SerializedNode): Node {
-  return createNode({ ...data, streaming: false });
 }
 
 export function replaceText(content: Content, text: string): Content {
-  if (typeof content === "string") return text;
+  if (typeof content === "string") {
+    return text;
+  }
+
   const attachments = content.filter((part) => part.type !== "text");
+
   return attachments.length > 0 ? [{ type: "text", text }, ...attachments] : text;
 }
 
@@ -154,8 +131,11 @@ function encodeField(value: string) {
   return `${value.length}:${value}`;
 }
 
-function encodeContent(content: Content) {
-  if (typeof content === "string") return `string:${encodeField(content)}`;
+function encodeContent(content: ReadonlyContent) {
+  if (typeof content === "string") {
+    return `string:${encodeField(content)}`;
+  }
+
   return `parts:${content
     .map((part) =>
       part.type === "text"
@@ -165,7 +145,7 @@ function encodeContent(content: Content) {
     .join("|")}`;
 }
 
-export function fingerprintNode(node: Node) {
+export function fingerprintNode(node: ReadonlyNode) {
   return hash(`conversation-node-v2|${node.role}|${encodeContent(node.content)}`);
 }
 
@@ -197,15 +177,17 @@ export class CoverageDigestIndex {
   readonly #powersB: number[] = [1];
 
   constructor(
-    readonly nodes: readonly Node[],
-    getFingerprint: (node: Node) => string = fingerprintNode,
+    readonly nodes: readonly ReadonlyNode[],
+    getFingerprint: (node: ReadonlyNode) => string = fingerprintNode,
   ) {
     for (const node of nodes) {
       const value = hash(
         `conversation-coverage-node-v2|${encodeField(node.id)}|${getFingerprint(node)}`,
       );
+
       const wordA = Number.parseInt(value.slice(0, 8), 16) >>> 0;
       const wordB = Number.parseInt(value.slice(8, 16), 16) >>> 0;
+
       this.#prefixA.push((Math.imul(this.#prefixA.at(-1)!, DIGEST_BASE_A) + wordA) >>> 0);
       this.#prefixB.push((Math.imul(this.#prefixB.at(-1)!, DIGEST_BASE_B) + wordB) >>> 0);
       this.#powersA.push(Math.imul(this.#powersA.at(-1)!, DIGEST_BASE_A) >>> 0);
@@ -215,19 +197,23 @@ export class CoverageDigestIndex {
 
   range(start: number, end: number) {
     const length = end - start;
+
     if (start < 0 || end < start || end > this.nodes.length) {
       throw new Error(`Invalid coverage range ${start}:${end}`);
     }
+
     // Prefix subtraction removes the preceding polynomial, so contiguous coverage is O(1).
     // Two independent 32-bit lanes reduce collision risk without relying on bigint arithmetic.
     const left =
       (this.#prefixA[end] - Math.imul(this.#prefixA[start], this.#powersA[length])) >>> 0;
+
     const right =
       (this.#prefixB[end] - Math.imul(this.#prefixB[start], this.#powersB[length])) >>> 0;
+
     return digestLabel(length, left, right);
   }
 }
 
-export function createCoverageDigest(nodes: readonly Node[]) {
+export function createCoverageDigest(nodes: readonly ReadonlyNode[]) {
   return new CoverageDigestIndex(nodes).range(0, nodes.length);
 }

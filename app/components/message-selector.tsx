@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Conversation } from "@/app/utils/conversation";
+import { Conversation } from "@/app/utils/conversation";
 
 import Locale from "../locales";
 import { useAppConfig, useChatStore } from "../store";
@@ -16,6 +16,7 @@ export function useMessageSelector() {
   const [selection, setSelection] = useState(new Set<string>());
   const updateSelection: Updater<Set<string>> = (updater) => {
     const newSelection = new Set<string>(selection);
+
     updater(newSelection);
     setSelection(newSelection);
   };
@@ -34,34 +35,34 @@ export function MessageSelector(props: {
   onSelected?: (messages: Conversation.Message[]) => void;
 }) {
   const LATEST_COUNT = 4;
-  const chatStore = useChatStore();
-  const session = chatStore.sessions.find((item) => item.id === props.sessionId)!;
-  const isValid = (m: Conversation.Message) => m.content && !m.isError && !m.streaming;
+  const session = useChatStore((state) => state.sessions[props.sessionId]);
   const messages = useMemo(
     () =>
-      session.messages.filter(
-        (m, i) =>
-          m.id && // message must have id
-          isValid(m) &&
-          (i >= session.messages.length - 1 || isValid(session.messages[i + 1])),
-      ),
-    [session.messages],
+      Conversation(session.conversation)
+        .projectActive()
+        .filter((m) => m.content.length > 0 && !m.isError && !m.streaming),
+    [session.conversation],
   );
   const messageCount = messages.length;
   const config = useAppConfig();
 
   const [searchInput, setSearchInput] = useState("");
   const rangeStart = useRef<number | undefined>(undefined);
+
   useEffect(() => {
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === "Shift") rangeStart.current = undefined;
+      if (event.key === "Shift") {
+        rangeStart.current = undefined;
+      }
     };
+
     window.addEventListener("keyup", onKeyUp);
+
     return () => window.removeEventListener("keyup", onKeyUp);
   }, []);
 
   const selectAll = () => {
-    props.updateSelection((selection) => messages.forEach((m) => selection.add(m.id!)));
+    props.updateSelection((selection) => messages.forEach((m) => selection.add(m.id)));
   };
 
   useEffect(() => {
@@ -94,7 +95,7 @@ export function MessageSelector(props: {
             onClick={() =>
               props.updateSelection((selection) => {
                 selection.clear();
-                messages.slice(messageCount - LATEST_COUNT).forEach((m) => selection.add(m.id!));
+                messages.slice(messageCount - LATEST_COUNT).forEach((m) => selection.add(m.id));
               })
             }
           />
@@ -108,23 +109,28 @@ export function MessageSelector(props: {
 
       <div className={styles["messages"]}>
         {messages.map((m, i) => {
-          if (searchInput && !getMessageText(m.content).includes(searchInput)) return null;
-          const id = m.id ?? i;
+          if (searchInput && !getMessageText(m.content).includes(searchInput)) {
+            return null;
+          }
+
+          const id = m.id;
           const isSelected = props.selection.has(id);
 
           return (
             <div
               className={clsx(styles["message"], {
-                [styles["message-selected"]]: props.selection.has(m.id!),
+                [styles["message-selected"]]: props.selection.has(m.id),
               })}
-              key={i}
+              key={id}
               onClick={(event) => {
                 props.updateSelection((selection) => {
                   if (event.shiftKey && rangeStart.current !== undefined) {
                     const start = Math.min(rangeStart.current, i);
                     const end = Math.max(rangeStart.current, i);
-                    for (let index = start; index <= end; index++)
+
+                    for (let index = start; index <= end; index++) {
                       selection.add(messages[index].id);
+                    }
                   } else {
                     selection.has(id) ? selection.delete(id) : selection.add(id);
                     rangeStart.current = i;
@@ -143,7 +149,9 @@ export function MessageSelector(props: {
                 )}
               </div>
               <div className={styles["body"]}>
-                <div className={styles["date"]}>{new Date(m.date).toLocaleString()}</div>
+                <div className={styles["date"]}>
+                  {m.createdAt ? new Date(m.createdAt).toLocaleString() : null}
+                </div>
                 <div className={clsx(styles["content"], "one-line")}>
                   {getMessageText(m.content)}
                 </div>

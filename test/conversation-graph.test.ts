@@ -2,10 +2,14 @@ import { describe, expect, test } from "vitest";
 import { Conversation } from "../app/utils/conversation";
 import { createCoverageDigest } from "../app/utils/conversation/node";
 
+function dictionary(nodes: Conversation.Node[]) {
+  return Object.fromEntries(nodes.map((node) => [node.id, node]));
+}
+
 function node(id: string, outlineLevel: number, parentId?: string): Conversation.Node {
   return Conversation.createNode({
     id,
-    date: "",
+    createdAt: 0,
     role: "user",
     content: id,
     outlineLevel,
@@ -14,26 +18,95 @@ function node(id: string, outlineLevel: number, parentId?: string): Conversation
 }
 
 describe("conversation graph storage", () => {
-  test("returns immutable snapshots and only replaces updated node data", () => {
-    const first = node("a", 1);
-    const second = node("b", 1, "a");
+  test.each([
+    { streaming: true, content: "", reasoning: "", error: true },
+    { streaming: true, content: "", reasoning: "partial", error: false },
+    { streaming: true, content: "partial", reasoning: "", error: false },
+    { streaming: false, content: "", reasoning: "", error: false },
+  ])(
+    "records an error only for an empty interrupted reply %o",
+    ({ streaming, content, reasoning, error }) => {
+      const reply = Conversation.createNode({
+        role: "assistant",
+        createdAt: 1,
+        streaming,
+        content,
+        reasoning,
+      });
+
+      const row = Conversation.persistNode(reply);
+
+      const expected = { streaming: false, content, reasoning, isError: error };
+
+      expect(Conversation.restoreNode(row)).toMatchObject(expected);
+      expect(Conversation.deserializeNode(Conversation.serializeNode(reply))).toMatchObject(
+        expected,
+      );
+    },
+  );
+
+  test("reads edited parents in the draft while preserving the previous snapshot", () => {
     const original = {
-      messages: [first, second],
-      rootNodeId: "a",
-      activeCursorId: "b",
+      nodes: dictionary([node("child", 1, "root"), node("root", 1)]),
+      rootNodeId: "root",
+      activeCursorId: "child",
     };
-    const conversation = Conversation(original);
-    const inserted = conversation.insert(node("c", 1));
-    const updated = conversation.updateNodeData("b", (target) => {
-      target.content = "updated";
+
+    const before = Conversation(original);
+
+    const next = Conversation.mutate(original, (tree) => {
+      const child = tree.node("child");
+
+      tree.node("root").update((parent) => {
+        parent.content = "edited";
+      });
+
+      expect(child.parent?.value.content).toBe("edited");
     });
 
-    expect(original.messages).toEqual([first, second]);
-    expect(conversation.projectActive()).toEqual([first, second]);
-    expect(inserted.state.messages).not.toBe(original.messages);
-    expect(updated.state.messages[0]).toBe(first);
-    expect(updated.state.messages[1]).not.toBe(second);
-    expect(updated.state.messages[1].content).toBe("updated");
+    expect(next.nodes.child).toBe(original.nodes.child);
+    expect(before.node("child").parent?.value.content).toBe("root");
+    expect(Conversation(next).node("child").parent?.value.content).toBe("edited");
+    expect(
+      Conversation(next)
+        .projectActive()
+        .map((n) => n.content),
+    ).toEqual(["edited", "child"]);
+  });
+
+  test("preserves identity and creation time when replacing a reply", () => {
+    const initial = Conversation.createNode({
+      id: "bot",
+      role: "assistant",
+      createdAt: 5,
+      content: "text",
+      reasoning: "old",
+      tools: [{ id: "tool" }],
+      nodeSummaries: {
+        segment: {
+          content: "old",
+          sourceNodeIds: ["bot"],
+          sourceDigest: "stale",
+          provenance: "generated",
+        },
+      },
+    });
+
+    const graph = { nodes: { bot: initial }, rootNodeId: "bot", activeCursorId: "bot" };
+
+    const retry = Conversation.mutate(graph, (t) =>
+      t.node("bot").replace({ role: "assistant", content: "", streaming: true }, 12),
+    );
+
+    expect(retry.nodes.bot).toMatchObject({
+      id: "bot",
+      createdAt: 5,
+      updatedAt: 12,
+      reasoning: "",
+      tools: [],
+      streaming: true,
+    });
+    expect(retry.nodes.bot.nodeSummaries).toBeUndefined();
   });
 
   test("accepts one same-level continuation plus multiple deeper branches", () => {
@@ -46,14 +119,15 @@ describe("conversation graph storage", () => {
     ];
 
     const conversation = Conversation({
-      messages: nodes,
+      nodes: dictionary(nodes),
       rootNodeId: "2A",
       activeCursorId: "2B",
     });
+
     conversation.validate();
 
-    expect(conversation.node("2A").sameLevelSuccessor?.id).toBe("2B");
-    expect(conversation.node("2A").branches.map((item) => item.id)).toEqual(["3A", "3X"]);
+    expect(conversation.node("2A").sameLevelSuccessor?.value.id).toBe("2B");
+    expect(conversation.node("2A").branches.map((item) => item.value.id)).toEqual(["3A", "3X"]);
   });
 
   test("changes a node level by shifting its whole subtree", () => {
@@ -63,23 +137,27 @@ describe("conversation graph storage", () => {
       { ...node("2A", 2, "1A"), activeBranchRootId: "3A" },
       node("3A", 3, "2A"),
     ];
-    const changed = Conversation({
-      messages,
-      rootNodeId: "1A",
-      activeCursorId: "3A",
-    })
-      .node("2A")
-      .shiftLevel(-1);
 
-    expect(changed.state.messages.map((item) => [item.id, item.outlineLevel])).toEqual([
+    const changed = Conversation.mutate(
+      {
+        nodes: dictionary(messages),
+        rootNodeId: "1A",
+        activeCursorId: "3A",
+      },
+      (t) => t.node("2A").shiftLevel(-1),
+    );
+
+    expect(Object.values(changed.nodes).map((item) => [item.id, item.outlineLevel])).toEqual([
       ["1A", 1],
       ["1B", 1],
       ["2A", 1],
       ["3A", 2],
     ]);
-    expect(changed.node("1B").parent?.id).toBe("2A");
-    expect(changed.node("1A").value.activeBranchRootId).toBeUndefined();
-    expect(() => changed.node("1A").shiftLevel(1)).toThrow("root node");
+    expect(Conversation(changed).node("1B").parent?.value.id).toBe("2A");
+    expect(Conversation(changed).node("1A").value.activeBranchRootId).toBeUndefined();
+    expect(() => Conversation.mutate(changed, (t) => t.node("1A").shiftLevel(1))).toThrow(
+      "root node",
+    );
   });
 
   test("moves a cursor hidden by indenting a new selected branch to that branch tail", () => {
@@ -90,16 +168,17 @@ describe("conversation graph storage", () => {
       node("old", 2, "root"),
     ];
 
-    const changed = Conversation({
-      messages,
-      rootNodeId: "root",
-      activeCursorId: "old",
-    })
-      .node("later")
-      .shiftLevel(1);
+    const changed = Conversation.mutate(
+      {
+        nodes: dictionary(messages),
+        rootNodeId: "root",
+        activeCursorId: "old",
+      },
+      (t) => t.node("later").shiftLevel(1),
+    );
 
-    expect(changed.node("root").value.activeBranchRootId).toBe("later");
-    expect(changed.state.activeCursorId).toBe("later-tail");
+    expect(Conversation(changed).node("root").value.activeBranchRootId).toBe("later");
+    expect(changed.activeCursorId).toBe("later-tail");
   });
 
   test("projects the active deeper branch before the same-level continuation", () => {
@@ -111,8 +190,9 @@ describe("conversation graph storage", () => {
       node("3B", 3, "3A"),
       node("3C", 3, "3B"),
     ];
+
     const graph = {
-      messages: nodes,
+      nodes: dictionary(nodes),
       rootNodeId: "1",
       activeCursorId: "2B",
     };
@@ -129,6 +209,7 @@ describe("conversation graph storage", () => {
     ).toEqual(["1", "2A", "3A", "3B", "3C", "2B"]);
 
     graph.activeCursorId = "3B";
+
     expect(
       Conversation(graph)
         .projectToCursor()
@@ -145,21 +226,21 @@ describe("conversation graph storage", () => {
 
     expect(() =>
       Conversation({
-        messages: nodes,
+        nodes: dictionary(nodes),
         rootNodeId: "root",
         activeCursorId: "inactive",
       }).validate(),
     ).toThrow("active projection");
     expect(() =>
       Conversation({
-        messages: nodes,
+        nodes: dictionary(nodes),
         rootNodeId: "root",
         activeCursorId: undefined,
       }).validate(),
     ).toThrow("cursor must reference");
     expect(() =>
       Conversation({
-        messages: [node("root", 2)],
+        nodes: dictionary([node("root", 2)]),
         rootNodeId: "root",
         activeCursorId: "root",
       }).validate(),
@@ -169,7 +250,7 @@ describe("conversation graph storage", () => {
   test("rejects multiple same-level continuations and invalid active branches", () => {
     expect(() =>
       Conversation({
-        messages: [node("a", 1), node("b", 1, "a"), node("c", 1, "a")],
+        nodes: dictionary([node("a", 1), node("b", 1, "a"), node("c", 1, "a")]),
         rootNodeId: "a",
         activeCursorId: "c",
       }).validate(),
@@ -177,51 +258,88 @@ describe("conversation graph storage", () => {
 
     expect(() =>
       Conversation({
-        messages: [{ ...node("a", 1), activeBranchRootId: "b" }, node("b", 1, "a")],
+        nodes: dictionary([{ ...node("a", 1), activeBranchRootId: "b" }, node("b", 1, "a")]),
         rootNodeId: "a",
         activeCursorId: "b",
       }).validate(),
     ).toThrow("Invalid active branch");
   });
 
-  test("remaps graph references and node summary sources when forking", () => {
-    let nextId = 0;
-    const nodes: Conversation.Node[] = [
-      { ...node("a", 1), activeBranchRootId: "branch" },
-      {
-        ...node("branch", 2, "a"),
-        nodeSummaries: {
-          segment: {
-            content: "summary",
-            sourceNodeIds: ["a", "branch"],
-            sourceDigest: "digest",
-            provenance: "generated",
+  test("aborting an insertion leaves nested input data untouched", () => {
+    const input = node("b", 1);
+
+    expect(() =>
+      Conversation.mutate({ nodes: {} }, (tree) => {
+        tree.insert(input);
+
+        tree.node("b").update((draft) => {
+          draft.tools.push({ id: "tool" });
+        });
+
+        throw new Error("abort");
+      }),
+    ).toThrow("abort");
+
+    expect(input.tools).toEqual([]);
+  });
+
+  test.each(["fresh", "stale"])(
+    "remaps references and keeps a %s summary when forking",
+    (status) => {
+      let nextId = 0;
+
+      const nodes: Conversation.Node[] = [
+        { ...node("a", 1), activeBranchRootId: "branch" },
+        {
+          ...node("branch", 2, "a"),
+          role: "assistant",
+          streaming: true,
+          content: "partial",
+          nodeSummaries: {
+            segment: {
+              content: "summary",
+              sourceNodeIds: ["a", "branch"],
+              sourceDigest: "digest",
+              provenance: "generated",
+            },
           },
         },
-      },
-    ];
+      ];
 
-    const { conversation, ids } = Conversation({
-      messages: nodes,
-      rootNodeId: "a",
-      activeCursorId: "branch",
-    }).clone(() => `new-${nextId++}`);
-    const graph = conversation.state;
-    const remapped = graph.messages;
+      const segment = nodes[1].nodeSummaries!.segment!;
 
-    expect(graph.rootNodeId).toBe(ids.get("a"));
-    expect(graph.activeCursorId).toBe(ids.get("branch"));
-    expect(remapped[0].activeBranchRootId).toBe(ids.get("branch"));
-    expect(remapped[1].parentId).toBe(ids.get("a"));
-    expect(remapped[1].nodeSummaries?.segment?.sourceNodeIds).toEqual([
-      ids.get("a"),
-      ids.get("branch"),
-    ]);
-    expect(remapped[1].nodeSummaries?.segment?.sourceDigest).toBe(createCoverageDigest(remapped));
-  });
+      segment.sourceDigest = createCoverageDigest(nodes);
+
+      if (status === "stale") {
+        nodes[0].content = "edited";
+      }
+
+      const graph = Conversation({
+        nodes: dictionary(nodes),
+        rootNodeId: "a",
+        activeCursorId: "branch",
+      }).clone(() => `new-${nextId++}`);
+
+      const remapped = Conversation(graph).projectActive();
+
+      expect(remapped[1]).toMatchObject({ content: "partial", streaming: false });
+      expect(nodes[1].streaming).toBe(true);
+
+      expect(graph.rootNodeId).toBe("new-0");
+      expect(graph.activeCursorId).toBe("new-1");
+      expect(remapped[0].activeBranchRootId).toBe("new-1");
+      expect(remapped[1].parentId).toBe("new-0");
+      expect(remapped[1].nodeSummaries?.segment?.sourceNodeIds).toEqual(["new-0", "new-1"]);
+
+      const digest = remapped[1].nodeSummaries!.segment!.sourceDigest;
+
+      expect(digest === createCoverageDigest(remapped)).toBe(status === "fresh");
+    },
+  );
 
   test("drops a cloned summary after one of its sources was deleted", () => {
     const source = node("source", 1);
+
     const owner = {
       ...node("owner", 1, source.id),
       nodeSummaries: {
@@ -234,59 +352,74 @@ describe("conversation graph storage", () => {
       },
     };
 
-    const afterDeletion = Conversation({
-      messages: [source, owner],
-      rootNodeId: source.id,
-      activeCursorId: owner.id,
-    })
-      .node(source.id)
-      .remove();
+    const afterDeletion = Conversation(
+      Conversation.mutate(
+        {
+          nodes: dictionary([source, owner]),
+          rootNodeId: source.id,
+          activeCursorId: owner.id,
+        },
+        (t) => t.node(source.id).remove(),
+      ),
+    );
+
     expect(afterDeletion.node(owner.id).value.nodeSummaries?.segment).toBeDefined();
 
-    const { conversation } = afterDeletion.clone(() => "cloned-owner");
+    const conversation = afterDeletion.clone(() => "cloned-owner");
 
-    expect(conversation.state.messages[0].nodeSummaries?.segment).toBeUndefined();
+    expect(conversation.nodes["cloned-owner"].nodeSummaries?.segment).toBeUndefined();
   });
 
   test("inserts a same-level node into the continuation chain", () => {
     const graph = {
-      messages: [node("a", 1), node("b", 1, "a")],
+      nodes: dictionary([node("a", 1), node("b", 1, "a")]),
       rootNodeId: "a",
       activeCursorId: "a",
     };
 
-    const inserted = Conversation(graph).insert(node("x", 99));
+    const inserted = Conversation.mutate(graph, (t) => t.insert(node("x", 99)));
 
-    expect(inserted.projectActive().map((item) => item.id)).toEqual(["a", "x", "b"]);
-    expect(inserted.state.messages.find((item) => item.id === "x")).toMatchObject({
+    expect(
+      Conversation(inserted)
+        .projectActive()
+        .map((item) => item.id),
+    ).toEqual(["a", "x", "b"]);
+    expect(inserted.nodes.x).toMatchObject({
       parentId: "a",
       outlineLevel: 1,
     });
-    expect(inserted.state.messages.find((item) => item.id === "b")?.parentId).toBe("x");
-    expect(inserted.state.activeCursorId).toBe("x");
+    expect(inserted.nodes.b?.parentId).toBe("x");
+    expect(inserted.activeCursorId).toBe("x");
   });
 
   test("reparents a deeper projected neighbor when inserting before it", () => {
     const graph = {
-      messages: [{ ...node("a", 1), activeBranchRootId: "branch" }, node("branch", 2, "a")],
+      nodes: dictionary([
+        { ...node("a", 1), activeBranchRootId: "branch" },
+        node("branch", 2, "a"),
+      ]),
       rootNodeId: "a",
       activeCursorId: "branch",
     };
 
-    const inserted = Conversation(graph).insertProjected(node("x", 99), "a");
+    const inserted = Conversation.mutate(graph, (t) => t.insertProjected(node("x", 99), "a"));
 
-    expect(inserted.projectActive().map((item) => item.id)).toEqual(["a", "x", "branch"]);
-    expect(inserted.state.messages.find((item) => item.id === "x")).toMatchObject({
+    expect(
+      Conversation(inserted)
+        .projectActive()
+        .map((item) => item.id),
+    ).toEqual(["a", "x", "branch"]);
+    expect(inserted.nodes.x).toMatchObject({
       parentId: "a",
       outlineLevel: 1,
       activeBranchRootId: "branch",
     });
-    expect(inserted.state.messages.find((item) => item.id === "branch")?.parentId).toBe("x");
+    expect(inserted.nodes.branch?.parentId).toBe("x");
   });
 
   test("swaps only nodes in the same outline chain and carries branches", () => {
     const graph = {
-      messages: [
+      nodes: dictionary([
         { ...node("a", 1), activeBranchRootId: "b" },
         node("d", 1, "a"),
         { ...node("e", 1, "d"), activeBranchRootId: "f" },
@@ -295,86 +428,81 @@ describe("conversation graph storage", () => {
         node("c", 2, "b"),
         node("f", 2, "e"),
         node("g", 2, "f"),
-      ],
+      ]),
       rootNodeId: "a",
       activeCursorId: "h",
     };
 
-    const swapped = Conversation(graph).swap("a", "e");
+    const swapped = Conversation.mutate(graph, (t) => t.swap("a", "e"));
 
-    expect(swapped.projectActive().map((item) => item.id)).toEqual([
-      "e",
-      "f",
-      "g",
-      "d",
-      "a",
-      "b",
-      "c",
-      "h",
-    ]);
-    expect(swapped.state.messages.find((item) => item.id === "b")?.parentId).toBe("a");
-    expect(() => Conversation(graph).swap("b", "f")).toThrow("same outline chain");
+    expect(
+      Conversation(swapped)
+        .projectActive()
+        .map((item) => item.id),
+    ).toEqual(["e", "f", "g", "d", "a", "b", "c", "h"]);
+    expect(swapped.nodes.b?.parentId).toBe("a");
+    expect(() => Conversation.mutate(graph, (t) => t.swap("b", "f"))).toThrow("same outline chain");
   });
 
   test("deletes a same-level node but cascades its deeper branches", () => {
     const graph = {
-      messages: [
+      nodes: dictionary([
         { ...node("a", 1), activeBranchRootId: "branch" },
         node("b", 1, "a"),
         node("branch", 2, "a"),
         node("deep", 2, "branch"),
-      ],
+      ]),
       rootNodeId: "a",
       activeCursorId: "b",
     };
 
-    const deleted = Conversation(graph).node("a").remove();
+    const deleted = Conversation.mutate(graph, (t) => t.node("a").remove());
 
-    expect(deleted.state.messages.map((item) => item.id)).toEqual(["b"]);
-    expect(deleted.state.messages[0].parentId).toBeUndefined();
-    expect(deleted.state.rootNodeId).toBe("b");
-    expect(deleted.state.activeCursorId).toBe("b");
+    expect(Object.keys(deleted.nodes).sort()).toEqual(["b"]);
+    expect(deleted.nodes.b.parentId).toBeUndefined();
+    expect(deleted.rootNodeId).toBe("b");
+    expect(deleted.activeCursorId).toBe("b");
   });
 
   test("deleting a selected branch head promotes its same-level successor", () => {
     const graph = {
-      messages: [
+      nodes: dictionary([
         { ...node("root", 1), activeBranchRootId: "branch" },
         node("after", 1, "root"),
         node("branch", 2, "root"),
         node("deep", 2, "branch"),
-      ],
+      ]),
       rootNodeId: "root",
       activeCursorId: "deep",
     };
 
-    const deleted = Conversation(graph).node("branch").remove();
+    const deleted = Conversation.mutate(graph, (t) => t.node("branch").remove());
 
-    expect(deleted.state.messages.map((item) => item.id)).toEqual(["root", "after", "deep"]);
-    expect(deleted.state.messages.find((item) => item.id === "deep")).toMatchObject({
+    expect(Object.keys(deleted.nodes).sort()).toEqual(["after", "deep", "root"]);
+    expect(deleted.nodes.deep).toMatchObject({
       parentId: "root",
       outlineLevel: 2,
     });
-    expect(deleted.state.messages[0].activeBranchRootId).toBe("deep");
-    expect(deleted.state.activeCursorId).toBe("deep");
+    expect(deleted.nodes.root.activeBranchRootId).toBe("deep");
+    expect(deleted.activeCursorId).toBe("deep");
   });
 
   test("deleting a node returns a cursor from its removed child branch to the node parent", () => {
     const graph = {
-      messages: [
+      nodes: dictionary([
         { ...node("root", 1), activeBranchRootId: "branch" },
         { ...node("branch", 2, "root"), activeBranchRootId: "nested" },
         node("nested", 3, "branch"),
-      ],
+      ]),
       rootNodeId: "root",
       activeCursorId: "nested",
     };
 
-    const deleted = Conversation(graph).node("branch").remove();
+    const deleted = Conversation.mutate(graph, (t) => t.node("branch").remove());
 
-    expect(deleted.state.messages.map((item) => item.id)).toEqual(["root"]);
-    expect(deleted.node("root").value.activeBranchRootId).toBeUndefined();
-    expect(deleted.state.activeCursorId).toBe("root");
+    expect(Object.keys(deleted.nodes).sort()).toEqual(["root"]);
+    expect(Conversation(deleted).node("root").value.activeBranchRootId).toBeUndefined();
+    expect(deleted.activeCursorId).toBe("root");
   });
 
   test("branch selection preserves a main-chain cursor and moves an old branch cursor to the new branch tail", () => {
@@ -388,22 +516,24 @@ describe("conversation graph storage", () => {
     ];
 
     expect(
-      Conversation({
-        messages,
-        rootNodeId: "root",
-        activeCursorId: "after",
-      })
-        .node("root")
-        .setBranch("next").state.activeCursorId,
+      Conversation.mutate(
+        {
+          nodes: dictionary(messages),
+          rootNodeId: "root",
+          activeCursorId: "after",
+        },
+        (t) => t.node("root").setBranch("next"),
+      ).activeCursorId,
     ).toBe("after");
     expect(
-      Conversation({
-        messages,
-        rootNodeId: "root",
-        activeCursorId: "old",
-      })
-        .node("root")
-        .setBranch("next").state.activeCursorId,
+      Conversation.mutate(
+        {
+          nodes: dictionary(messages),
+          rootNodeId: "root",
+          activeCursorId: "old",
+        },
+        (t) => t.node("root").setBranch("next"),
+      ).activeCursorId,
     ).toBe("next-tail");
   });
 
@@ -415,22 +545,24 @@ describe("conversation graph storage", () => {
     ];
 
     expect(
-      Conversation({
-        messages,
-        rootNodeId: "root",
-        activeCursorId: "after",
-      })
-        .node("root")
-        .setBranch(undefined).state.activeCursorId,
+      Conversation.mutate(
+        {
+          nodes: dictionary(messages),
+          rootNodeId: "root",
+          activeCursorId: "after",
+        },
+        (t) => t.node("root").setBranch(undefined),
+      ).activeCursorId,
     ).toBe("after");
     expect(
-      Conversation({
-        messages,
-        rootNodeId: "root",
-        activeCursorId: "branch",
-      })
-        .node("root")
-        .setBranch(undefined).state.activeCursorId,
+      Conversation.mutate(
+        {
+          nodes: dictionary(messages),
+          rootNodeId: "root",
+          activeCursorId: "branch",
+        },
+        (t) => t.node("root").setBranch(undefined),
+      ).activeCursorId,
     ).toBe("root");
   });
 });

@@ -1,4 +1,5 @@
 import { ServiceProvider } from "../../app/constant";
+import type { ChatSession } from "../../app/store/chat-types";
 import type { ModelConfig } from "../../app/store/config";
 import { Conversation } from "../../app/utils/conversation";
 import { createCoverageDigest } from "../../app/utils/conversation/node";
@@ -35,7 +36,7 @@ export function conversationNode(
   input: Pick<Conversation.Node, "id" | "role"> & Partial<Conversation.Node>,
 ): Conversation.Node {
   return Conversation.createNode({
-    date: "",
+    createdAt: 0,
     content: input.id,
     outlineLevel: 1,
     ...input,
@@ -46,6 +47,7 @@ export function linearConversation(
   messages: Array<Pick<Conversation.Message, "role"> & Partial<Omit<Conversation.Node, "role">>>,
 ): Conversation.State {
   let parentId: string | undefined;
+
   const nodes = messages.map((message, index) => {
     const node = conversationNode({
       id: message.id ?? `${message.role}-${index}`,
@@ -55,9 +57,12 @@ export function linearConversation(
       ...message,
       role: message.role,
     });
+
     parentId = node.id;
+
     return node;
   });
+
   return conversationState(nodes);
 }
 
@@ -66,7 +71,7 @@ export function conversationState(
   overrides: Partial<Conversation.State> = {},
 ): Conversation.State {
   return {
-    messages,
+    nodes: Object.fromEntries(messages.map((node) => [node.id, node])),
     rootNodeId: messages[0]?.id,
     activeCursorId: messages.at(-1)?.id,
     ...overrides,
@@ -74,7 +79,7 @@ export function conversationState(
 }
 
 export function generatedSummary(
-  sourceNodes: Conversation.Node[],
+  sourceNodes: readonly Conversation.ReadonlyNode[],
   content = "summary",
   provenance: "generated" | "user-edited" = "generated",
 ) {
@@ -95,14 +100,24 @@ export function chatSession(
     pinnedInputs?: Conversation.Message[];
     pluginIds?: string[];
   } = {},
-) {
+): ChatSession {
   return {
-    ...graph,
+    topic: "Test",
+    stat: { tokenCount: 0, wordCount: 0, charCount: 0 },
+    lastUpdate: 0,
+    conversation: graph,
     id: options.id ?? "session",
     pendingOutlineDelta: options.pendingOutlineDelta,
     pinnedInputs: options.pinnedInputs ?? [],
     globalMemory: Conversation.createMemory(),
     mask: {
+      id: "test-mask",
+      createdAt: 0,
+      avatar: "gpt-bot",
+      name: "Test",
+      context: [],
+      lang: "en",
+      builtin: false,
       modelConfig: { ...TEST_MODEL_CONFIG, ...options.modelConfig },
       plugin: options.pluginIds ?? [],
     },
