@@ -335,6 +335,116 @@ test("does not replace a broken snapshot with default data on a failed read", as
   expect(await get(name, keyval)).toEqual(root);
 });
 
+// 57630fcd stored ordered IDs on the root and session rows, with wire messages
+// keyed by [sessionId, nodeId]. Keep this independent of the 4.2 writer.
+async function seedThreeTable41() {
+  const [first, second] = baselineChat.state.sessions;
+  const root = {
+    version: 4.1,
+    revision: "pr3",
+    state: {
+      sessions: ["second", "first"],
+      currentSessionIndex: 1,
+      lastInput: "last",
+      lastUpdateTime: 345,
+    },
+  };
+  await set(name, root, keyval);
+  await set(
+    "first",
+    { ...first, messages: ["question"], rootNodeId: "question", activeCursorId: "question" },
+    sessions,
+  );
+  await set(["first", "question"], { ...second.messages[0], content: "other session" }, nodes);
+  await set("second", { ...second, messages: second.messages.map((node) => node.id) }, sessions);
+  for (const node of second.messages) {
+    await set(["second", node.id], node, nodes);
+  }
+  return root;
+}
+
+test("upgrades PR #3 tables atomically and exports all branches after retry and reload", async () => {
+  const root = await seedThreeTable41();
+  const storage = createChatStorage();
+  const original = IDBObjectStore.prototype.put;
+  const write = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value,
+    key,
+  ) {
+    if (this.name === KEYVAL_STORE) throw new Error("abort upgrade");
+    return original.call(this, value, key);
+  });
+  await expect(storage.getItem(name)).rejects.toThrow("abort upgrade");
+  write.mockRestore();
+  await storage.setItem(name, snapshot());
+  expect(await get(name, keyval)).toEqual(root);
+  expect((await get("second", sessions)).messages).toEqual(["question", "reply", "branch"]);
+  expect((await get(["second", "reply"], nodes)).audio_url).toBe("/voice.wav");
+
+  const upgraded = await storage.getItem(name);
+  expect(upgraded?.version).toBe(4.2);
+  expect((await get(name, keyval)).version).toBe(4.2);
+  expect(await get("second", sessions)).not.toHaveProperty("messages");
+  const restored = await reload();
+  expect(restored).toEqual(upgraded!.state);
+  expect(restored).toMatchObject({
+    sessionIds: ["second", "first"],
+    currentSessionId: "first",
+    lastInput: "last",
+    lastUpdateTime: 345,
+  });
+  const [second, first] = serializeChatState(restored).sessions;
+  expect(first.messages[0].content).toBe("other session");
+  expect(second.activeCursorId).toBe("reply");
+  expect(second.pinnedInputs[0].content).toBe("pinned");
+  expect(second.messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "question", content: "hello" }),
+      expect.objectContaining({ id: "branch", parentId: "question" }),
+      expect.objectContaining({
+        id: "reply",
+        audio_url: "/voice.wav",
+        nodeSummaries: expect.objectContaining({
+          segment: expect.objectContaining({ content: "summary" }),
+        }),
+      }),
+    ]),
+  );
+});
+
+test("rejects a missing inactive PR #3 leaf without overwriting the old tables", async () => {
+  const root = await seedThreeTable41();
+  await del(["second", "branch"], nodes);
+  const storage = createChatStorage();
+  await expect(storage.getItem(name)).rejects.toThrow(/missing persisted node/i);
+  await storage.setItem(name, snapshot());
+  expect(await get(name, keyval)).toEqual(root);
+  expect(await get(["second", "reply"], nodes)).toHaveProperty("audio_url");
+});
+
+test("a competing PR #3 upgrade cannot overwrite the first committed revision", async () => {
+  await seedThreeTable41();
+  const a = createChatStorage();
+  const b = createChatStorage();
+  const results = await Promise.allSettled([a.getItem(name), b.getItem(name)]);
+  expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+  expect(results).toContainEqual({
+    status: "rejected",
+    reason: new Error("Chat storage changed during upgrade"),
+  });
+  expect((await reload()).sessionIds).toEqual(["second", "first"]);
+});
+
+test("does not treat other table versions as PR #3", async () => {
+  const root = { ...(await seedThreeTable41()), version: 4.3 };
+  await set(name, root, keyval);
+  const storage = createChatStorage();
+  await expect(storage.getItem(name)).rejects.toThrow("Unsupported chat storage version");
+  await storage.setItem(name, snapshot());
+  expect(await get(name, keyval)).toEqual(root);
+});
+
 test.each(["indexedDB", "localStorage"])(
   "migrates a6bc96d5 from %s atomically and can retry after an abort",
   async (source) => {

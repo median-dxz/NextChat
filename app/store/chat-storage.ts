@@ -21,6 +21,15 @@ type Value = StorageValue<ChatPersistedState>;
 
 type ChatRoot = StorageValue<Omit<ChatPersistedState, "sessions">> & { revision: string };
 
+type LegacyRoot = {
+  version: 4.1;
+  revision: string;
+  state: Omit<SerializedChatState, "sessions"> & { sessions: string[] };
+};
+type LegacySessionRow = Omit<SerializedChatState["sessions"][number], "messages"> & {
+  messages: string[];
+};
+
 type SessionRow = Omit<ChatSession, "pinnedInputs" | "conversation"> & {
   pinnedInputs: Conversation.PersistedMessage[];
   rootNodeId?: string;
@@ -177,7 +186,7 @@ export function createChatStorage(): PersistStorage<ChatPersistedState, Promise<
   let readable = false;
   let hasLegacyLocalStorage = false;
 
-  async function save(name: string, value: Value) {
+  async function save(name: string, value: Value, upgrading?: LegacyRoot) {
     const nextRevision = nanoid();
 
     await withStorageTransaction(
@@ -188,9 +197,20 @@ export function createChatStorage(): PersistStorage<ChatPersistedState, Promise<
         const sessionsStore = tx.objectStore(SESSIONS_STORE);
         const nodesStore = tx.objectStore(NODES_STORE);
 
-        const current = await promisifyRequest<ChatRoot | string | undefined>(
+        const current = await promisifyRequest<ChatRoot | LegacyRoot | string | undefined>(
           keyvalStore.get(name),
         );
+
+        // Never replace a newer snapshot written between the 4.1 read and upgrade.
+        if (
+          upgrading &&
+          (!current ||
+            typeof current === "string" ||
+            current.version !== upgrading.version ||
+            current.revision !== upgrading.revision)
+        ) {
+          throw new Error("Chat storage changed during upgrade");
+        }
 
         // Another tab may have replaced the snapshot since our last write.
         let previous: ChatPersistedState | undefined;
@@ -273,21 +293,70 @@ export function createChatStorage(): PersistStorage<ChatPersistedState, Promise<
           const nodesStore = tx.objectStore(NODES_STORE);
 
           return Promise.all([
-            promisifyRequest<ChatRoot | string | undefined>(keyvalStore.get(name)),
+            promisifyRequest<ChatRoot | LegacyRoot | string | undefined>(keyvalStore.get(name)),
             promisifyRequest<IDBValidKey[]>(sessionsStore.getAllKeys()),
-            promisifyRequest<SessionRow[]>(sessionsStore.getAll()),
+            promisifyRequest<SessionRow[] | LegacySessionRow[]>(sessionsStore.getAll()),
             promisifyRequest<IDBValidKey[]>(nodesStore.getAllKeys()),
-            promisifyRequest<Conversation.PersistedNode[]>(nodesStore.getAll()),
+            promisifyRequest<Conversation.PersistedNode[] | Conversation.SerializedNode[]>(
+              nodesStore.getAll(),
+            ),
           ]);
         },
       );
 
       if (root !== undefined && typeof root !== "string") {
+        if (root.version === 4.1) {
+          // PR #3 kept ordered ID lists in the root and session rows.
+          const header = (root as LegacyRoot).state;
+          const rows = new Map(
+            (sessionRows as LegacySessionRow[]).map((row, index) => {
+              if (row.id !== sessionKeys[index]) throw new Error("Invalid persisted session key");
+              return [row.id, row] as const;
+            }),
+          );
+          const nodes = new Map<string, Map<string, Conversation.SerializedNode>>();
+          (nodeRows as Conversation.SerializedNode[]).forEach((node, index) => {
+            const [sessionId, nodeId] = nodeKeys[index] as [string, string];
+            if (node.id !== nodeId) throw new Error("Invalid persisted node key");
+            const group = nodes.get(sessionId) ?? new Map<string, Conversation.SerializedNode>();
+            group.set(nodeId, node);
+            nodes.set(sessionId, group);
+          });
+
+          const sessions = header.sessions.map((id) => {
+            const row = rows.get(id);
+            if (!row) throw new Error("Missing persisted session");
+            rows.delete(id);
+            const group = nodes.get(id);
+            const messages = row.messages.map((key) => {
+              const node = group?.get(key);
+              if (!node) throw new Error("Missing persisted node");
+              return node;
+            });
+            if (messages.length !== (group?.size ?? 0)) throw new Error("Unlisted persisted node");
+            nodes.delete(id);
+            return { ...row, messages };
+          });
+          if (rows.size || nodes.size) throw new Error("Unlisted persisted session");
+
+          const state = restoreChatState({ ...header, sessions });
+          const value = { state, version: CHAT_STORAGE_VERSION };
+          await save(name, value, root as LegacyRoot);
+          readable = true;
+          return value;
+        }
+
         if (root.version !== CHAT_STORAGE_VERSION) {
           throw new Error("Unsupported chat storage version");
         }
 
-        const state = restoreRows(root, sessionKeys, sessionRows, nodeKeys, nodeRows);
+        const state = restoreRows(
+          root,
+          sessionKeys,
+          sessionRows as SessionRow[],
+          nodeKeys,
+          nodeRows as Conversation.PersistedNode[],
+        );
 
         baseline = { revision: root.revision, state };
         readable = true;
